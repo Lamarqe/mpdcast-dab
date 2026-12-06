@@ -307,6 +307,9 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         # Create tasks which will update the image and song details
         self._updater.dab_label = asyncio.create_task(self._check_new_dab_label(song_info))
         self._updater.dab_image = asyncio.create_task(self._check_new_dab_image(song_info))
+      else:
+        # Generic web radio stream: use the (ICY) tags provided by MPD
+        self._fill_stream_cast_data(cast_data, song_info)
     else:
       try:
         await self._fill_cast_data(cast_data, song_info)
@@ -320,6 +323,17 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
                   cast_data.title, cast_data.artist, cast_data.image_url)
       if self._cast.controller:
         self._cast.controller.set_music_track_media_metadata(cast_data.title, cast_data.artist, cast_data.image_url)
+
+  @staticmethod
+  def _fill_stream_cast_data(cast_data: CastData, song_info: dict[str, Any]) -> None:
+    # MPD reports the ICY StreamTitle as 'title' and the ICY station name as 'name'
+    station_name = song_info.get('name', '')
+    stream_title = song_info.get('title', '')
+    if stream_title and stream_title != station_name:
+      cast_data.title  = stream_title
+      cast_data.artist = station_name
+    else:
+      cast_data.title  = station_name or stream_title
 
   async def _fill_cast_data(self, cast_data: CastData, song_info: dict[str, Any]) -> None:
     song_file = song_info['file']
