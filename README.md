@@ -7,7 +7,7 @@ MpdCast DAB combines two major functionalitities:
     * MPD local database
     * TvHeadend
     * The included DAB+ streaming server itself
-    * Navigation through the MPD playlist (next / previous) from the cast device or the cast controls of the phone
+    * Remote control of MPD from the cast device or the cast controls of the phone: next / previous, play / pause / stop, shuffle and repeat
 
 MpdCast DAB uses the DAB+ implementation of welle.io (https://github.com/AlbrechtL/welle.io).
 

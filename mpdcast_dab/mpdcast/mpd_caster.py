@@ -18,7 +18,7 @@ import asyncio
 import re
 import logging
 import dataclasses
-from typing import List, Any
+from typing import List, Any, Coroutine
 import tomllib
 import zeroconf
 from aiohttp import web
@@ -28,7 +28,8 @@ import mpd.asyncio
 
 from .imageserver import ImageRequestHandler
 from .local_media_player import LocalMediaPlayerController, APP_LOCAL
-from .navigation_controller import NavigationController, NAVIGATE_NEXT
+from . import receiver_channel as rc
+from .receiver_channel import ReceiverChannel, ReceiverCommand, ReceiverState
 from .cast_finder import CastFinder
 from .tvheadend_connector import TvheadendChannel
 from .dabserver_connector import DabserverStation
@@ -47,6 +48,8 @@ CAST_PAGE     = 'receiver.html'
 DEFAULT_IMAGE = 'https://www.musicpd.org/logo.png'
 # pychromecast retries to connect every few seconds, so a disconnect can take that long
 CAST_DISCONNECT_TIMEOUT = 15
+# maximum time to wait for the cast device to load the stream
+CAST_LOAD_TIMEOUT = 30
 
 class MpdConfig():
   def __init__(self, filename: str) -> None:
@@ -126,7 +129,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
   class CastStatus:
     receiver_url: URL
     controller:   LocalMediaPlayerController                 | None = None
-    navigation:   NavigationController                       | None = None
+    channel:      ReceiverChannel                            | None = None
     chromecast:   pychromecast.Chromecast                    | None = None
     media_status: pychromecast.controllers.media.MediaStatus = pychromecast.controllers.media.MediaStatus()
     media_event:  asyncio.Event     = asyncio.Event()
@@ -162,10 +165,18 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     self._mpd_is_playing: bool = False
     # MPD playback state at the time the cast device got lost, None if not lost
     self._mpd_playing_when_cast_lost: bool | None = None
-    # navigation state (has_next, has_previous) last sent to the cast receiver
-    self._sent_navigation_state: tuple[bool, bool] | None = None
-    # running MPD next / previous commands
-    self._navigation_tasks: set[asyncio.Task] = set()
+    # True while the cast receiver app plays the MPD stream (or is paused)
+    self._cast_active: bool = False
+    # Do not cast the current MPD playback (until MPD is not playing anymore)
+    self._ignore_current_playback: bool = False
+    # metadata last sent to the cast receiver, used when reloading the stream
+    self._sent_cast_data: CastData | None = None
+    # MPD state last sent to the cast receiver
+    self._sent_receiver_state: ReceiverState | None = None
+    # serializes loading the stream to the cast device
+    self._load_lock: asyncio.Lock = asyncio.Lock()
+    # running MPD commands, triggered by the cast receiver
+    self._command_tasks: set[asyncio.Task] = set()
 
   def initialize(self) -> bool:
     return self._mpd.config.initialize()
@@ -217,13 +228,13 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
           self._cast.chromecast.quit_app()
           await asyncio.sleep(0.5)
         self._cast.controller = LocalMediaPlayerController(self._cast.receiver_url, False)
-        self._cast.navigation = NavigationController(self._on_navigation_request)
+        self._cast.channel    = ReceiverChannel(self._on_receiver_command)
         self._cast_lost_event.clear()
         self._cast.chromecast.register_handler(self._cast.controller)  # allows Chromecast to use Local Media Player app
-        self._cast.chromecast.register_handler(self._cast.navigation)  # next / previous requests of the cast receiver
+        self._cast.chromecast.register_handler(self._cast.channel)     # commands of the cast receiver / MPD state
         self._cast.chromecast.register_connection_listener(self)  # await new_connection_status() => re-initialize
         self._cast.controller.register_status_listener(self)      # await new_media_status() / load_media_failed()
-        #self._cast.chromecast.register_status_listener(self)     # await new_cast_status()  => not of interest
+        self._cast.chromecast.register_status_listener(self)      # await new_cast_status() => app closed
 
   def new_media_status(self, status: pychromecast.controllers.media.MediaStatus) -> None:
     self._cast.media_status = status
@@ -233,34 +244,63 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
   def load_media_failed(self, queue_item_id: int, error_code: int) -> None:
     pass
 
-  async def _handle_mpd_start_play(self) -> bool:
-    if not (self._cast.chromecast and self._cast.controller):
-      return False
+  async def _handle_mpd_start_play(self, reload: bool = False) -> bool:
+    """
+    Start the cast receiver app and let it play the MPD stream.
+    With reload, the stream is reloaded in the already running receiver app,
+    eg to resume after a pause without playing the outdated stream buffer.
+    """
+    async with self._load_lock:
+      if not (self._cast.chromecast and self._cast.controller):
+        return False
 
-    self._cast.controller.update_local_receiver_path()
-    # the receiver app gets (re-)started, so it does not know the navigation state yet
-    self._sent_navigation_state = None
+      previous_session_id = None
+      if reload:
+        logger.info('Reloading the stream on the cast device')
+        previous_session_id = self._cast.media_status.media_session_id
+      else:
+        self._cast.controller.update_local_receiver_path()
+        # the receiver app gets (re-)started, so it does not know the MPD state yet
+        self._sent_receiver_state = None
 
-    args = {}
-    args["content_type"] = "audio/mpga"
-    args["title"] = "Streaming MPD"
+      args: dict[str, Any] = {}
+      args["content_type"] = "audio/mpga"
+      if reload and self._sent_cast_data:
+        # keep showing the current song details instead of the generic title
+        args["metadata"] = self._cast.controller.build_music_track_media_metadata(
+          self._sent_cast_data.title, self._sent_cast_data.artist, self._sent_cast_data.image_url)
+      else:
+        args["title"] = "Streaming MPD"
 
-    # initiate the cast
-    self._cast.chromecast.wait()
-    if self._mpd_host in ('localhost', '127.0.0.1'):
-      # the cast device cannot resolve localhost, so use our own IP address
-      cast_url = self._cast.receiver_url.origin().with_port(self._mpd.config.streaming_port)
-    else:
-      cast_url = URL.build(scheme = 'http', host = self._mpd_host, port = self._mpd.config.streaming_port)
-    self._cast.controller.play_media(str(cast_url), **args)
-    await self._cast.media_event.wait()
-    self._cast.media_event.clear()
-    while self._cast.media_status.media_session_id is None:
+      # initiate the cast
+      self._cast.chromecast.wait()
+      if self._mpd_host in ('localhost', '127.0.0.1'):
+        # the cast device cannot resolve localhost, so use our own IP address
+        cast_url = self._cast.receiver_url.origin().with_port(self._mpd.config.streaming_port)
+      else:
+        cast_url = URL.build(scheme = 'http', host = self._mpd_host, port = self._mpd.config.streaming_port)
+      self._cast.media_event.clear()
+      self._cast.controller.play_media(str(cast_url), **args)
+      try:
+        await asyncio.wait_for(self._wait_for_new_media_session(previous_session_id), CAST_LOAD_TIMEOUT)
+      except TimeoutError:
+        logger.warning('Timeout while waiting for the cast device to load the stream')
+        return False
+      self._cast_active = True
+      return True
+
+  async def _wait_for_new_media_session(self, previous_session_id: int | None) -> None:
+    while True:
       await self._cast.media_event.wait()
       self._cast.media_event.clear()
-    return True
+      session_id = self._cast.media_status.media_session_id
+      if session_id is not None and session_id != previous_session_id:
+        return
 
   def _handle_mpd_stop_play(self) -> None:
+    # reset before quitting the app, so that new_cast_status does not consider it as closed externally
+    self._cast_active = False
+    self._sent_cast_data = None
     self._stop_update_tasks()
     if self._cast.chromecast and self._cast.chromecast.status.app_id == APP_LOCAL:
       self._cast.chromecast.wait()
@@ -340,6 +380,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
                   cast_data.title, cast_data.artist, cast_data.image_url)
       if self._cast.controller:
         self._cast.controller.set_music_track_media_metadata(cast_data.title, cast_data.artist, cast_data.image_url)
+        self._sent_cast_data = cast_data
 
   @staticmethod
   def _fill_stream_cast_data(cast_data: CastData, song_info: dict[str, Any]) -> None:
@@ -368,11 +409,27 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         cast_data.image_url = self._mpd.image_cache.store_song_picture(song_file, picture_dict)
 
   def new_cast_status(self, status: pychromecast.controllers.receiver.CastStatus) -> None:
-    if self._cast.chromecast:
-      logger.info ("Chromecast Session ID: %s",  str(self._cast.chromecast.status.session_id))
-    if self._cast.controller:
-      logger.info ("Controller Session ID: %s", str(self._cast.controller.status.media_session_id))
-    logger.info ("Listener Session ID: %s", str(status.session_id))
+    # Called from the pychromecast thread, so only notify the event loop.
+    if status.app_id != APP_LOCAL and self._loop:
+      self._loop.call_soon_threadsafe(self._handle_cast_app_closed)
+
+  def _handle_cast_app_closed(self) -> None:
+    # The receiver app was closed on the cast device (eg stop casting via Google Home app,
+    # another app was started or idle timeout after a long pause): stop MPD as well.
+    if not self._cast_active:
+      return
+    logger.info('Cast receiver app got closed on the cast device. Stopping MPD.')
+    self._cast_active = False
+    self._stop_update_tasks()
+    # Make sure the app does not get started again before MPD processed the stop
+    self._ignore_current_playback = True
+    self._start_command_task(self._mpd_stop())
+
+  async def _mpd_stop(self) -> None:
+    try:
+      await self._mpd.client.stop()
+    except (mpd.base.CommandError, mpd.base.ConnectionError) as exc:
+      logger.warning('Failed to stop MPD: %s', str(exc))
 
   def new_connection_status(self, status: pychromecast.socket_client.ConnectionStatus) -> None:
     # Handle when the chromecast device gets shut down or loses network connection.
@@ -387,8 +444,9 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     # Disable internal update events
     self._stop_update_tasks()
     chromecast = self._cast.chromecast
+    self._cast_active     = False
     self._cast.controller = None
-    self._cast.navigation = None
+    self._cast.channel    = None
     self._cast.chromecast = None
     if chromecast:
       # Stop the reconnection attempts of pychromecast. Otherwise the orphaned
@@ -407,12 +465,12 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     # avoid spontaneous playback when chromecast becomes available, eg after nightly reboot:
     # Ignore a playback which was already active when the chromecast got lost (or at startup).
     # A playback which was started while the chromecast was unavailable is cast right away.
-    ignore_current_playback = self._mpd_is_playing and self._mpd_playing_when_cast_lost is not False
+    self._ignore_current_playback = self._mpd_is_playing and self._mpd_playing_when_cast_lost is not False
     self._mpd_playing_when_cast_lost = None
 
     # Wait for MPD events and for a connection loss of the cast device in parallel,
     # so that a lost cast device is rediscovered right away and not only on the next MPD event.
-    mpd_task  = asyncio.create_task(self._process_mpd_events(ignore_current_playback))
+    mpd_task  = asyncio.create_task(self._process_mpd_events())
     lost_task = asyncio.create_task(self._cast_lost_event.wait())
     try:
       done, _ = await asyncio.wait({mpd_task, lost_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -427,35 +485,43 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       # re-raise unexpected exceptions
       mpd_task.result()
 
-  async def _process_mpd_events(self, ignore_current_playback: bool) -> None:
-    cast_is_active      = False
-    processed_mpd_song  = ''
+  async def _process_mpd_events(self) -> None:
+    self._cast_active  = False
+    processed_mpd_song = ''
+    previous_state     = ''
 
     try:
       async for _ in self._mpd.client.idle():
         mpd_client_status = await self._mpd.client.status()
-        mpd_is_playing = bool(mpd_client_status['state'] == 'play')
-        self._mpd_is_playing = mpd_is_playing
+        mpd_state = mpd_client_status['state']   # play, pause or stop
+        self._mpd_is_playing = bool(mpd_state == 'play')
 
         # continue to ignore playback if we ignored until now and MPD is still playing
-        ignore_current_playback = bool(ignore_current_playback and mpd_is_playing)
-        if ignore_current_playback:
+        self._ignore_current_playback = bool(self._ignore_current_playback and self._mpd_is_playing)
+        if self._ignore_current_playback:
           # Dont process
           continue
 
-        if not cast_is_active and mpd_is_playing:
-          await self._handle_mpd_start_play()
-          cast_is_active = True
-        elif cast_is_active and not mpd_is_playing:
+        if not self._cast_active:
+          if mpd_state == 'play':
+            await self._handle_mpd_start_play()
+            processed_mpd_song = ''
+        elif mpd_state == 'stop':
           self._handle_mpd_stop_play()
           processed_mpd_song = ''
-          cast_is_active = False
+        elif mpd_state == 'play' and previous_state == 'pause':
+          # resume after pause: reload the stream instead of playing the outdated buffer
+          await self._handle_mpd_start_play(reload = True)
+          # the reload created a new queue item, which needs the metadata again
+          processed_mpd_song = ''
+        # pause: the cast receiver gets paused via the receiver state
+        previous_state = mpd_state
 
-        if cast_is_active:
-          self._update_navigation_state(mpd_client_status)
+        if self._cast_active:
+          self._update_receiver_state(mpd_client_status)
 
         current_mpd_song = await self._mpd.client.currentsong()
-        if cast_is_active and current_mpd_song and current_mpd_song != processed_mpd_song:
+        if self._cast_active and current_mpd_song and current_mpd_song != processed_mpd_song:
           logger.info('current_mpd_song: %s', current_mpd_song)
           await self._handle_mpd_new_song(current_mpd_song)
           processed_mpd_song = current_mpd_song
@@ -463,45 +529,102 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       # Connection to MPD lost
       self._handle_mpd_stop_play()
 
-  def _on_navigation_request(self, direction: str) -> None:
+  def _on_receiver_command(self, command: ReceiverCommand) -> None:
     # Called from the pychromecast thread, so only notify the event loop.
     if self._loop:
-      self._loop.call_soon_threadsafe(self._start_navigation, direction)
+      self._loop.call_soon_threadsafe(self._start_command_task, self._execute_receiver_command(command))
 
-  def _start_navigation(self, direction: str) -> None:
-    task = asyncio.create_task(self._navigate(direction))
-    self._navigation_tasks.add(task)
-    task.add_done_callback(self._navigation_tasks.discard)
+  def _start_command_task(self, coro: Coroutine[Any, Any, None]) -> None:
+    task = asyncio.create_task(coro)
+    self._command_tasks.add(task)
+    task.add_done_callback(self._command_tasks.discard)
 
-  async def _navigate(self, direction: str) -> None:
-    if not (self._mpd.client.connected and self._mpd_is_playing):
+  async def _execute_receiver_command(self, command: ReceiverCommand) -> None:
+    if not (self._mpd.client.connected and self._cast_active):
       return
-    logger.info('Navigation request from cast device: %s', direction)
+    logger.info('Command from cast device: %s %s', command.command, command.repeat_mode or '')
+    client = self._mpd.client
     try:
-      if direction == NAVIGATE_NEXT:
-        await self._mpd.client.next()
-      else:
-        await self._mpd.client.previous()
+      if command.command == rc.COMMAND_NEXT:
+        await client.next()
+      elif command.command == rc.COMMAND_PREVIOUS:
+        await client.previous()
+      elif command.command == rc.COMMAND_PAUSE:
+        await client.pause(1)
+      elif command.command == rc.COMMAND_STOP:
+        await client.stop()
+      elif command.command == rc.COMMAND_PLAY:
+        await self._execute_play_command()
+      elif command.command == rc.COMMAND_SHUFFLE:
+        shuffle = command.shuffle
+        if shuffle is None:
+          # toggle
+          shuffle = (await client.status()).get('random') != '1'
+        await client.random(1 if shuffle else 0)
+      elif command.command == rc.COMMAND_REPEAT:
+        await self._set_mpd_repeat_mode(command.repeat_mode)
     except (mpd.base.CommandError, mpd.base.ConnectionError) as exc:
-      logger.warning('Failed to navigate MPD playlist: %s', str(exc))
-    # The song change is reported by MPD via idle and processed in _process_mpd_events
+      logger.warning('Failed to execute command %s: %s', command.command, str(exc))
+    # The resulting MPD changes are reported via idle and processed in _process_mpd_events
+
+  async def _execute_play_command(self) -> None:
+    mpd_state = (await self._mpd.client.status())['state']
+    if mpd_state == 'pause':
+      # resuming triggers the reload of the stream in _process_mpd_events
+      await self._mpd.client.pause(0)
+    elif mpd_state == 'stop':
+      await self._mpd.client.play()
+    else:
+      # MPD is already playing (eg it did not follow a pause request): just resume the receiver
+      await self._handle_mpd_start_play(reload = True)
+      current_mpd_song = await self._mpd.client.currentsong()
+      if current_mpd_song:
+        await self._handle_mpd_new_song(current_mpd_song)
+
+  async def _set_mpd_repeat_mode(self, repeat_mode: str | None) -> None:
+    client = self._mpd.client
+    if repeat_mode == rc.REPEAT_OFF:
+      await client.repeat(0)
+      await client.single(0)
+    elif repeat_mode == rc.REPEAT_ALL:
+      await client.repeat(1)
+      await client.single(0)
+    elif repeat_mode == rc.REPEAT_SINGLE:
+      await client.repeat(1)
+      await client.single(1)
+    elif repeat_mode == rc.REPEAT_ALL_AND_SHUFFLE:
+      await client.repeat(1)
+      await client.single(0)
+      await client.random(1)
 
   @staticmethod
-  def _get_navigation_state(mpd_status: dict[str, Any]) -> tuple[bool, bool]:
-    has_next = 'nextsong' in mpd_status
-    song     = mpd_status.get('song')
-    has_previous = song is not None and (int(song) > 0
-                                         or mpd_status.get('repeat') == '1'
-                                         or mpd_status.get('random') == '1')
-    return has_next, has_previous
+  def _get_receiver_state(mpd_status: dict[str, Any]) -> ReceiverState:
+    repeat = mpd_status.get('repeat') == '1'
+    random = mpd_status.get('random') == '1'
+    single = mpd_status.get('single') == '1'
+    song   = mpd_status.get('song')
 
-  def _update_navigation_state(self, mpd_status: dict[str, Any]) -> None:
-    state = self._get_navigation_state(mpd_status)
-    if state == self._sent_navigation_state or not self._cast.navigation:
+    # random is reported separately as shuffle
+    if repeat and single:
+      repeat_mode = rc.REPEAT_SINGLE
+    elif repeat:
+      repeat_mode = rc.REPEAT_ALL
+    else:
+      repeat_mode = rc.REPEAT_OFF
+
+    return ReceiverState(has_next     = 'nextsong' in mpd_status,
+                         has_previous = song is not None and (int(song) > 0 or repeat or random),
+                         paused       = mpd_status.get('state') == 'pause',
+                         shuffle      = random,
+                         repeat_mode  = repeat_mode)
+
+  def _update_receiver_state(self, mpd_status: dict[str, Any]) -> None:
+    state = self._get_receiver_state(mpd_status)
+    if state == self._sent_receiver_state or not self._cast.channel:
       return
-    if self._cast.navigation.send_navigation_state(*state):
-      logger.info('Navigation state: next: %s previous: %s', *state)
-      self._sent_navigation_state = state
+    if self._cast.channel.send_state(state):
+      logger.info('Receiver state: %s', state)
+      self._sent_receiver_state = state
 
   def get_routes(self, prefix: str) -> List[web.AbstractRouteDef]:
     return (self._mpd.image_cache.get_routes()

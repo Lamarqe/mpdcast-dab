@@ -16,6 +16,7 @@
 
 import inspect
 import logging
+from typing import Any
 import requests
 
 import yarl
@@ -35,6 +36,8 @@ class LocalMediaPlayerController(MediaController):
     self.app_id = APP_LOCAL
     self.supporting_app_id = APP_LOCAL
     self.forward_url = forward_url
+    # id of the queue item currently played by the receiver. Each load creates a new queue item.
+    self.current_item_id: int = 1
     if update_initial:
       self.update_local_receiver_path()
 
@@ -48,18 +51,36 @@ class LocalMediaPlayerController(MediaController):
       logger.info(sid_response.text)
 
 
-  def set_music_track_media_metadata(self, title:     str | None = None, 
-                                           artist:    str | None = None,
-                                           image_url: str | None = None) -> None:
+  def receive_message(self, message: Any, data: dict) -> bool:
+    # pychromecast does not provide the current queue item id, so extract it here.
+    # While a load is in progress, currentItemId still refers to the previous item
+    # and the new item is reported as loadingItemId.
+    if data.get('type') == 'MEDIA_STATUS':
+      for status in data.get('status') or []:
+        item_id = status.get('loadingItemId', status.get('currentItemId'))
+        if item_id is not None:
+          self.current_item_id = item_id
+    return super().receive_message(message, data)
+
+  @staticmethod
+  def build_music_track_media_metadata(title:     str | None = None,
+                                       artist:    str | None = None,
+                                       image_url: str | None = None) -> MusicTrackMediaMetadata:
     images = [] if image_url is None else [Image(image_url)]
     metadata = MusicTrackMediaMetadata()
     metadata[MusicTrackMediaMetadata.TITLE]  = title
     metadata[MusicTrackMediaMetadata.ARTIST] = artist
     metadata[MusicTrackMediaMetadata.IMAGES] = images
+    return metadata
+
+  def set_music_track_media_metadata(self, title:     str | None = None, 
+                                           artist:    str | None = None,
+                                           image_url: str | None = None) -> None:
+    metadata = self.build_music_track_media_metadata(title, artist, image_url)
     mediainfo = MediaInfo(self.status.content_id, self.status.content_type)
     mediainfo[MediaInfo.METADATA] = metadata
     queueitem = QueueItem(mediainfo)
-    queueitem[QueueItem.ITEMID] = 1
+    queueitem[QueueItem.ITEMID] = self.current_item_id
     queue_update_items_request = QueueUpdateItemsRequest([queueitem])
     
     if len(inspect.getfullargspec(self._send_command).args) == 2:
