@@ -86,11 +86,16 @@ playerManager.addEventListener(
  * Requests of the cast senders (eg Google Home app, Android media notification, touch display
  * or voice commands) are therefore forwarded to the mpdcast sender via a custom namespace:
  *   receiver -> sender: {type: 'COMMAND', command: 'next' | 'previous' | 'play' | 'pause' | 'stop'
- *                                                  | 'shuffle' | 'repeat',
- *                        shuffle: bool (optional), repeatMode: <RepeatMode>}
- * In return, the mpdcast sender informs us about the MPD state:
+ *                                                  | 'shuffle' | 'repeat' | 'select',
+ *                        shuffle: bool (optional), repeatMode: <RepeatMode>, entity: string,
+ *                        selectionId: number}
+ * In return, the mpdcast sender informs us about the MPD state and the selectable MPD queue entries:
  *   sender -> receiver: {type: 'STATE', hasNext: bool, hasPrevious: bool, paused: bool,
  *                        shuffle: bool, repeatMode: <RepeatMode>}
+ *   sender -> receiver: {type: 'BROWSE', title: string,
+ *                        items: [{entity, title, subtitle, image, isRadio}]}
+ *   sender -> receiver: {type: 'SELECTED', selectionId: number}
+ * (pychromecast overwrites a field named requestId in all messages, so selectionId is used)
  */
 const MPDCAST_NAMESPACE = 'urn:x-cast:com.github.lamarqe.mpdcast';
 
@@ -138,10 +143,126 @@ function forwardCommand(command, parameters = {}) {
   context.sendCustomMessage(MPDCAST_NAMESPACE, undefined, message);
 }
 
-context.addCustomMessageListener(MPDCAST_NAMESPACE, (event) => {
-  if (event.data && event.data.type === 'STATE') {
-    applyMpdState(event.data);
+/*
+ * Browse content: list of MPD queue entries, selectable on touch displays (eg Nest Hub).
+ * Selecting an entry results in a LOAD request with the entity of the entry.
+ */
+const MPDCAST_ENTITY_PREFIX = 'mpdcast:';
+
+// browse entries by entity, to show their details while the selection gets processed
+let browseEntries = new Map();
+// media information of the last regular load, ie the MPD stream
+let streamMedia = null;
+// select requests waiting for the confirmation of the sender, by selection id
+const pendingSelections = new Map();
+let lastSelectionId = 0;
+// maximum time to wait for the confirmation, the stream is loaded afterwards in any case
+const SELECTION_TIMEOUT_MS = 5000;
+
+// Let MPD switch to the selected entry. Resolves once the sender confirmed the switch.
+function requestSelection(entity) {
+  const selectionId = ++lastSelectionId;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      castDebugLogger.warn(LOG_RECEIVER_TAG, `No confirmation for selection ${selectionId}`);
+      pendingSelections.delete(selectionId);
+      resolve();
+    }, SELECTION_TIMEOUT_MS);
+    pendingSelections.set(selectionId, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    forwardCommand('select', {entity: entity, selectionId: selectionId});
+  });
+}
+
+function confirmSelection(selectionId) {
+  const resolve = pendingSelections.get(selectionId);
+  if (resolve) {
+    pendingSelections.delete(selectionId);
+    resolve();
   }
+}
+
+function applyBrowseContent(browse) {
+  browseEntries = new Map((browse.items || []).map((entry) => [entry.entity, entry]));
+  const items = (browse.items || []).map((entry) => {
+    const item = new cast.framework.ui.BrowseItem();
+    item.entity    = entry.entity;
+    item.title     = entry.title;
+    item.subtitle  = entry.subtitle;
+    item.image     = new cast.framework.messages.Image(entry.image);
+    item.imageType = entry.isRadio ? cast.framework.ui.BrowseImageType.RADIO_STATION
+                                   : cast.framework.ui.BrowseImageType.MUSIC_TRACK;
+    return item;
+  });
+  let content = null;
+  if (items.length > 0) {
+    content = new cast.framework.ui.BrowseContent();
+    content.title             = browse.title;
+    content.items             = items;
+    content.targetAspectRatio = cast.framework.ui.BrowseImageAspectRatio.SQUARE_1_TO_1;
+  }
+  cast.framework.ui.Controls.getInstance().setBrowseContent(content);
+}
+
+context.addCustomMessageListener(MPDCAST_NAMESPACE, (event) => {
+  if (!event.data) {
+    return;
+  }
+  try {
+    if (event.data.type === 'STATE') {
+      applyMpdState(event.data);
+    } else if (event.data.type === 'BROWSE') {
+      applyBrowseContent(event.data);
+    } else if (event.data.type === 'SELECTED') {
+      confirmSelection(event.data.selectionId);
+    }
+  } catch (error) {
+    castDebugLogger.error(LOG_RECEIVER_TAG, `Failed to apply ${event.data.type}: ${error}`);
+  }
+});
+
+function createStreamLoad(loadRequestData, entity) {
+  const entry = browseEntries.get(entity);
+  const metadata = new cast.framework.messages.MusicTrackMediaMetadata();
+  if (entry) {
+    metadata.title  = entry.title;
+    metadata.artist = entry.subtitle;
+    metadata.images = [new cast.framework.messages.Image(entry.image)];
+  }
+  const media = new cast.framework.messages.MediaInformation();
+  media.contentId   = streamMedia.contentId;
+  media.contentUrl  = streamMedia.contentUrl;
+  media.contentType = streamMedia.contentType;
+  media.streamType  = streamMedia.streamType;
+  media.metadata    = metadata;
+  loadRequestData.media    = media;
+  loadRequestData.autoplay = true;
+  delete loadRequestData.entity;
+  return loadRequestData;
+}
+
+playerManager.setMessageInterceptor(
+  cast.framework.messages.MessageType.LOAD, (loadRequestData) => {
+    // A selected browse entry: MPD has to play it. The load request itself must not be dropped,
+    // as CAF would wait for its completion forever (and queue all further media commands).
+    // So let MPD switch to the selected entry first, then (re)load the MPD stream.
+    // Loading only afterwards avoids playing the end of the previous song from the stream buffer.
+    // All other loads (the MPD stream, sent by the mpdcast sender) are processed as usual.
+    const media = loadRequestData.media || {};
+    const entity = [media.entity, loadRequestData.entity, media.contentId]
+      .find((value) => typeof value === 'string' && value.startsWith(MPDCAST_ENTITY_PREFIX));
+    if (!entity) {
+      streamMedia = media;
+      return loadRequestData;
+    }
+    if (!streamMedia) {
+      // should not happen: the receiver is only started by the sender to play the stream
+      forwardCommand('select', {entity: entity});
+      return new cast.framework.messages.ErrorData(cast.framework.messages.ErrorType.LOAD_CANCELLED);
+    }
+    return requestSelection(entity).then(() => createStreamLoad(loadRequestData, entity));
 });
 
 playerManager.setMessageInterceptor(

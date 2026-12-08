@@ -34,8 +34,12 @@ COMMAND_PAUSE    = 'pause'
 COMMAND_STOP     = 'stop'
 COMMAND_SHUFFLE  = 'shuffle'
 COMMAND_REPEAT   = 'repeat'
+COMMAND_SELECT   = 'select'
 COMMANDS = (COMMAND_NEXT, COMMAND_PREVIOUS, COMMAND_PLAY, COMMAND_PAUSE,
-            COMMAND_STOP, COMMAND_SHUFFLE, COMMAND_REPEAT)
+            COMMAND_STOP, COMMAND_SHUFFLE, COMMAND_REPEAT, COMMAND_SELECT)
+
+# Entities of the browse items (selectable on touch displays). Must match receiver.js
+ENTITY_QUEUE_PREFIX = 'mpdcast:queue:'
 
 # chrome.cast.media.RepeatMode
 REPEAT_OFF             = 'REPEAT_OFF'
@@ -51,6 +55,11 @@ class ReceiverCommand:
   repeat_mode: str  | None = None
   # requested random state, None to toggle
   shuffle:     bool | None = None
+  # selected browse item
+  entity:      str  | None = None
+  # id of the select request, to be confirmed via send_selected.
+  # (not named requestId in the messages: pychromecast overwrites that field in all sent messages)
+  selection_id: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -60,6 +69,15 @@ class ReceiverState:
   paused:       bool = False
   shuffle:      bool = False
   repeat_mode:  str  = REPEAT_OFF
+
+
+@dataclasses.dataclass(frozen=True)
+class BrowseItem:
+  entity:    str
+  title:     str
+  subtitle:  str
+  image_url: str
+  is_radio:  bool = False
 
 
 class ReceiverChannel(BaseController):
@@ -79,11 +97,17 @@ class ReceiverChannel(BaseController):
     command     = data.get('command')
     repeat_mode = data.get('repeatMode')
     shuffle     = data.get('shuffle')
-    if command not in COMMANDS or (command == COMMAND_REPEAT and repeat_mode not in REPEAT_MODES):
+    entity      = data.get('entity')
+    selection_id = data.get('selectionId')
+    if (command not in COMMANDS
+        or (command == COMMAND_REPEAT and repeat_mode not in REPEAT_MODES)
+        or (command == COMMAND_SELECT and not (isinstance(entity, str) and entity.startswith(ENTITY_QUEUE_PREFIX)))):
       logger.warning('Received invalid command from cast receiver: %s', data)
       return False
     self._command_callback(ReceiverCommand(command, repeat_mode,
-                                           shuffle if isinstance(shuffle, bool) else None))
+                                           shuffle if isinstance(shuffle, bool) else None,
+                                           entity if command == COMMAND_SELECT else None,
+                                           selection_id if isinstance(selection_id, int) else None))
     return True
 
   def send_state(self, state: ReceiverState) -> bool:
@@ -96,4 +120,24 @@ class ReceiverChannel(BaseController):
                                'paused':      state.paused,
                                'shuffle':     state.shuffle,
                                'repeatMode':  state.repeat_mode})
+    return True
+
+  def send_selected(self, selection_id: int) -> bool:
+    """Confirms a select request: MPD switched to the selected entry, the receiver may load the stream."""
+    if not self.is_active:
+      return False
+    self.send_message_nocheck({'type': 'SELECTED', 'selectionId': selection_id})
+    return True
+
+  def send_browse_content(self, title: str, items: list[BrowseItem]) -> bool:
+    # Only send if the receiver app is running. send_message would launch it otherwise.
+    if not self.is_active:
+      return False
+    self.send_message_nocheck({'type':  'BROWSE',
+                               'title': title,
+                               'items': [{'entity':   item.entity,
+                                          'title':    item.title,
+                                          'subtitle': item.subtitle,
+                                          'image':    item.image_url,
+                                          'isRadio':  item.is_radio} for item in items]})
     return True
