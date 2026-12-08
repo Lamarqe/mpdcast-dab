@@ -7,6 +7,7 @@ MpdCast DAB combines two major functionalitities:
     * MPD local database
     * TvHeadend
     * The included DAB+ streaming server itself
+    * Navigation through the MPD playlist (next / previous) from the cast device or the cast controls of the phone
 
 MpdCast DAB uses the DAB+ implementation of welle.io (https://github.com/AlbrechtL/welle.io).
 
@@ -60,6 +61,7 @@ Parameter | Description | Default Value
 ------ | ---------- | ---------- 
 -p PORT, --port PORT | Communication port to use | 8864
 -c CONF, --conf CONF | MPD config file to use | /etc/mpd.conf
+--mpd-host MPD_HOST | Host / IP of the MPD server (its config file must be available locally via --conf) | localhost
 --disable-dabserver | Disable DAB server functionality | False
 --disable-mpdcast | Disable MPD Cast functionality | False
 --verbose | Enable verbose output | False

@@ -65,6 +65,10 @@ playerManager.addEventListener(
  */
 playerManager.addEventListener(
   cast.framework.events.EventType.REQUEST_QUEUE_UPDATE, (event) => {
+    // eg next / previous requests (jump) do not contain items
+    if (!event.requestData || !event.requestData.items) {
+      return;
+    }
     let currentId = playerManager.getQueueManager().getCurrentItem().itemId;
     event.requestData.items.forEach((item) => {
       if (item.itemId == currentId)  {
@@ -77,9 +81,62 @@ playerManager.addEventListener(
 
 
 /*
+ * Playlist navigation.
+ * The cast receiver only plays the MPD http stream, the actual playlist is managed by MPD.
+ * Next / previous requests of the cast senders (eg Google Home app, Android media notification,
+ * touch display or voice commands) are therefore forwarded to the mpdcast sender via a custom
+ * namespace. In return, the mpdcast sender informs us whether a next / previous song is available.
+ */
+const MPDCAST_NAMESPACE = 'urn:x-cast:com.github.lamarqe.mpdcast';
+
+const BASE_COMMANDS =
+  cast.framework.messages.Command.ALL_BASIC_MEDIA |
+  cast.framework.messages.Command.STREAM_TRANSFER;
+
+function setNavigationState(hasNext, hasPrevious) {
+  let commands = BASE_COMMANDS;
+  if (hasNext) {
+    commands |= cast.framework.messages.Command.QUEUE_NEXT;
+  }
+  if (hasPrevious) {
+    commands |= cast.framework.messages.Command.QUEUE_PREV;
+  }
+  playerManager.setSupportedMediaCommands(commands, true);
+}
+
+function forwardNavigation(direction) {
+  castDebugLogger.info(LOG_RECEIVER_TAG, `Forwarding navigation request: ${direction}`);
+  // no sender id: broadcast to all connected senders
+  context.sendCustomMessage(MPDCAST_NAMESPACE, undefined, {type: 'NAVIGATE', direction: direction});
+}
+
+context.addCustomMessageListener(MPDCAST_NAMESPACE, (event) => {
+  if (event.data && event.data.type === 'NAVIGATION_STATE') {
+    setNavigationState(Boolean(event.data.hasNext), Boolean(event.data.hasPrevious));
+  }
+});
+
+playerManager.setMessageInterceptor(
+  cast.framework.messages.MessageType.QUEUE_UPDATE, (requestData) => {
+    // Next / previous requests arrive as QUEUE_UPDATE with a jump. This includes the QUEUE_NEXT
+    // and QUEUE_PREV messages: CAF converts them internally into a QUEUE_UPDATE.
+    // (CAF does not allow interceptors for QUEUE_NEXT / QUEUE_PREV, setting one throws.)
+    // All other queue updates (metadata changes) are processed as usual.
+    if (typeof requestData.jump === 'number' && requestData.jump !== 0) {
+      forwardNavigation(requestData.jump > 0 ? 'next' : 'previous');
+      return null;
+    }
+    return requestData;
+});
+
+
+/*
  * Configure the CastReceiverOptions.
  */
 const castReceiverOptions = new cast.framework.CastReceiverOptions();
+castReceiverOptions.customNamespaces = {
+  [MPDCAST_NAMESPACE]: cast.framework.system.MessageType.JSON
+};
 
 /*
  * Set the player configuration.
@@ -93,8 +150,6 @@ castDebugLogger.info(LOG_RECEIVER_TAG,
 /* 
  * Set the SupportedMediaCommands.
  */
-castReceiverOptions.supportedCommands =
-  cast.framework.messages.Command.ALL_BASIC_MEDIA |
-  cast.framework.messages.Command.STREAM_TRANSFER
+castReceiverOptions.supportedCommands = BASE_COMMANDS;
 
 context.start(castReceiverOptions);

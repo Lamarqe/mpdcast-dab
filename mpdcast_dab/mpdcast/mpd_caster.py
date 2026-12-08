@@ -28,6 +28,7 @@ import mpd.asyncio
 
 from .imageserver import ImageRequestHandler
 from .local_media_player import LocalMediaPlayerController, APP_LOCAL
+from .navigation_controller import NavigationController, NAVIGATE_NEXT
 from .cast_finder import CastFinder
 from .tvheadend_connector import TvheadendChannel
 from .dabserver_connector import DabserverStation
@@ -125,6 +126,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
   class CastStatus:
     receiver_url: URL
     controller:   LocalMediaPlayerController                 | None = None
+    navigation:   NavigationController                       | None = None
     chromecast:   pychromecast.Chromecast                    | None = None
     media_status: pychromecast.controllers.media.MediaStatus = pychromecast.controllers.media.MediaStatus()
     media_event:  asyncio.Event     = asyncio.Event()
@@ -142,7 +144,8 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     dab_label: asyncio.Task | None = None
     dab_image: asyncio.Task | None = None
 
-  def __init__(self, config_filename: str, my_ip: str, port: int) -> None:
+  def __init__(self, config_filename: str, my_ip: str, port: int, mpd_host: str = 'localhost') -> None:
+    self._mpd_host = mpd_host
     self._mpd = self.MpdStatus(MpdConfig(config_filename),
                                ImageRequestHandler(my_ip, port),
                                mpd.asyncio.MPDClient())
@@ -159,6 +162,10 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     self._mpd_is_playing: bool = False
     # MPD playback state at the time the cast device got lost, None if not lost
     self._mpd_playing_when_cast_lost: bool | None = None
+    # navigation state (has_next, has_previous) last sent to the cast receiver
+    self._sent_navigation_state: tuple[bool, bool] | None = None
+    # running MPD next / previous commands
+    self._navigation_tasks: set[asyncio.Task] = set()
 
   def initialize(self) -> bool:
     return self._mpd.config.initialize()
@@ -196,8 +203,10 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
 
   async def waitfor_and_register_castdevice(self, cast_finder: CastFinder) -> None:
     if not self._cast.chromecast:
+      logger.info('Waiting for cast device "%s" to appear on the network', self._mpd.config.device_name)
       cast_device = await cast_finder.find_device()
       if cast_device:
+        logger.info('Found cast device "%s" at %s', self._mpd.config.device_name, cast_device.host)
         loop = asyncio.get_running_loop()
         self._cast.chromecast = await loop.run_in_executor(None,
                                                            pychromecast.get_chromecast_from_cast_info,
@@ -208,8 +217,10 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
           self._cast.chromecast.quit_app()
           await asyncio.sleep(0.5)
         self._cast.controller = LocalMediaPlayerController(self._cast.receiver_url, False)
+        self._cast.navigation = NavigationController(self._on_navigation_request)
         self._cast_lost_event.clear()
         self._cast.chromecast.register_handler(self._cast.controller)  # allows Chromecast to use Local Media Player app
+        self._cast.chromecast.register_handler(self._cast.navigation)  # next / previous requests of the cast receiver
         self._cast.chromecast.register_connection_listener(self)  # await new_connection_status() => re-initialize
         self._cast.controller.register_status_listener(self)      # await new_media_status() / load_media_failed()
         #self._cast.chromecast.register_status_listener(self)     # await new_cast_status()  => not of interest
@@ -227,6 +238,8 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       return False
 
     self._cast.controller.update_local_receiver_path()
+    # the receiver app gets (re-)started, so it does not know the navigation state yet
+    self._sent_navigation_state = None
 
     args = {}
     args["content_type"] = "audio/mpga"
@@ -234,7 +247,11 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
 
     # initiate the cast
     self._cast.chromecast.wait()
-    cast_url = self._cast.receiver_url.origin().with_port(self._mpd.config.streaming_port)
+    if self._mpd_host in ('localhost', '127.0.0.1'):
+      # the cast device cannot resolve localhost, so use our own IP address
+      cast_url = self._cast.receiver_url.origin().with_port(self._mpd.config.streaming_port)
+    else:
+      cast_url = URL.build(scheme = 'http', host = self._mpd_host, port = self._mpd.config.streaming_port)
     self._cast.controller.play_media(str(cast_url), **args)
     await self._cast.media_event.wait()
     self._cast.media_event.clear()
@@ -371,6 +388,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     self._stop_update_tasks()
     chromecast = self._cast.chromecast
     self._cast.controller = None
+    self._cast.navigation = None
     self._cast.chromecast = None
     if chromecast:
       # Stop the reconnection attempts of pychromecast. Otherwise the orphaned
@@ -382,7 +400,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
 
   async def cast_until_connection_lost(self) -> None:
     if not self._mpd.client.connected:
-      await self._mpd.client.connect('localhost', self._mpd.config.port)
+      await self._mpd.client.connect(self._mpd_host, self._mpd.config.port)
 
     initial_mpd_status = await self._mpd.client.status()
     self._mpd_is_playing = bool(initial_mpd_status['state'] == 'play')
@@ -433,6 +451,9 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
           processed_mpd_song = ''
           cast_is_active = False
 
+        if cast_is_active:
+          self._update_navigation_state(mpd_client_status)
+
         current_mpd_song = await self._mpd.client.currentsong()
         if cast_is_active and current_mpd_song and current_mpd_song != processed_mpd_song:
           logger.info('current_mpd_song: %s', current_mpd_song)
@@ -441,6 +462,46 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     except mpd.base.ConnectionError:
       # Connection to MPD lost
       self._handle_mpd_stop_play()
+
+  def _on_navigation_request(self, direction: str) -> None:
+    # Called from the pychromecast thread, so only notify the event loop.
+    if self._loop:
+      self._loop.call_soon_threadsafe(self._start_navigation, direction)
+
+  def _start_navigation(self, direction: str) -> None:
+    task = asyncio.create_task(self._navigate(direction))
+    self._navigation_tasks.add(task)
+    task.add_done_callback(self._navigation_tasks.discard)
+
+  async def _navigate(self, direction: str) -> None:
+    if not (self._mpd.client.connected and self._mpd_is_playing):
+      return
+    logger.info('Navigation request from cast device: %s', direction)
+    try:
+      if direction == NAVIGATE_NEXT:
+        await self._mpd.client.next()
+      else:
+        await self._mpd.client.previous()
+    except (mpd.base.CommandError, mpd.base.ConnectionError) as exc:
+      logger.warning('Failed to navigate MPD playlist: %s', str(exc))
+    # The song change is reported by MPD via idle and processed in _process_mpd_events
+
+  @staticmethod
+  def _get_navigation_state(mpd_status: dict[str, Any]) -> tuple[bool, bool]:
+    has_next = 'nextsong' in mpd_status
+    song     = mpd_status.get('song')
+    has_previous = song is not None and (int(song) > 0
+                                         or mpd_status.get('repeat') == '1'
+                                         or mpd_status.get('random') == '1')
+    return has_next, has_previous
+
+  def _update_navigation_state(self, mpd_status: dict[str, Any]) -> None:
+    state = self._get_navigation_state(mpd_status)
+    if state == self._sent_navigation_state or not self._cast.navigation:
+      return
+    if self._cast.navigation.send_navigation_state(*state):
+      logger.info('Navigation state: next: %s previous: %s', *state)
+      self._sent_navigation_state = state
 
   def get_routes(self, prefix: str) -> List[web.AbstractRouteDef]:
     return (self._mpd.image_cache.get_routes()

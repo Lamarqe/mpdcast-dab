@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 
 def get_first_ipv4_address() -> str | None:
   for iface in ifaddr.get_adapters():
+    # Skip the loopback interface. Besides 127.0.0.1, it can carry further
+    # addresses which are not reachable from the network (eg 10.255.255.254 on WSL)
+    if iface.name == 'lo':
+      continue
     for addr in iface.ips:
       # Filter out link-local addresses.
       if addr.is_IPv4:
@@ -66,6 +70,7 @@ def get_args() -> dict[str, Any]:
                                    formatter_class=argparse.ArgumentDefaultsHelpFormatter)
   parser.add_argument('-p', '--port', help= 'Communication port to use.', type=int, default=8864)
   parser.add_argument('-c', '--conf', help= 'MPD config file to use.', default='/etc/mpd.conf')
+  parser.add_argument('--mpd-host', help= 'Host / IP of the MPD server.', default='localhost')
   parser.add_argument('--disable-dabserver', help= 'Disable DAB server functionality', action='store_true')
   parser.add_argument('--disable-mpdcast', help= 'Disable MPD Cast functionality', action='store_true')
   parser.add_argument('-v', '--verbose', help= 'Enable verbose output', action='store_true')
@@ -81,7 +86,7 @@ def prepare_cast(options: dict[str, Any], web_app: web.Application, prefix: str)
     logger.error('Could not retrieve local IP address')
     return None
 
-  mpd_caster = MpdCaster(options['conf'], my_ip, options['port'])
+  mpd_caster = MpdCaster(options['conf'], my_ip, options['port'], options['mpd_host'])
   if not mpd_caster.initialize():
     return None
   web_app.add_routes(mpd_caster.get_routes(prefix))
