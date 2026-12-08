@@ -21,6 +21,12 @@ class ServiceEventPass():
   async def on_new_audio(self, audio_data: bytes, sample_rate: int, mode: str) -> None:
     pass
 
+  async def on_new_ts(self, ts_data: bytes, generation: int) -> None:
+    pass
+
+  async def on_ts_error(self, error: str, generation: int) -> None:
+    pass
+
   async def on_rs_errors(self, uncorrected_errors: int, num_corrected_errors: int) -> None:
     pass
 

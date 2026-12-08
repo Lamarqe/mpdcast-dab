@@ -17,6 +17,7 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iomanip>
 #include <mutex>
@@ -25,6 +26,9 @@
 #include "backend/radio-receiver.h"
 #include "input/input_factory.h"
 #include "various/channels.h"
+#ifdef HAVE_TS_ENCODER
+#include "output/ts_streamer.h"
+#endif
 
 namespace py = pybind11;
 
@@ -89,8 +93,17 @@ protected:
     return text.str();
   }
 
+protected:
+  // forwarding of the untouched (LATM) audio stream to python. Only needed if the audio is not decoded
+  std::atomic<bool> untouchedStreamEnabled{false};
+
 public:
   ServiceEventHandler(): statsLogger(getStatsLogger()) {}
+
+  void enableUntouchedStream(bool enable)
+  {
+    untouchedStreamEnabled = enable;
+  }
 
   void setServiceInfo(const std::string& info)
   {
@@ -143,14 +156,46 @@ class PyServiceEventHandler: public ServiceEventHandler {
 protected:
   py::object loop;
 
+#ifdef HAVE_TS_ENCODER
+  // MPEG-TS stream (original audio and slideshow), multiplexed in the decoder thread.
+  // Only the finished TS data is forwarded to python.
+  TsStreamer tsStreamer{
+    [this](const std::string& ts, int generation) {
+      py::gil_scoped_acquire acquire;
+      py::bytes data(ts);
+      RUN_IN_ASYNC(ServiceEventHandler, "on_new_ts", data, generation);
+    },
+    [this](const std::string& error, int generation) {
+      RUN_IN_ASYNC(ServiceEventHandler, "on_ts_error", error, generation);
+    }};
+
+public:
+  // Starts the MPEG-TS stream (if not running yet). Returns its generation, which is passed with its data.
+  int startTsStream(const std::string& serviceName)
+  {
+    return tsStreamer.Start(serviceName);
+  }
+
+  void stopTsStream()
+  {
+    tsStreamer.Stop();
+  }
+#endif
+
 public:
   PyServiceEventHandler(): loop(py::module_::import("asyncio").attr("get_event_loop")())  {}
 
   virtual void ProcessUntouchedStream(const uint8_t* audioData, size_t len, size_t duration_ms) override 
   {
+#ifdef HAVE_TS_ENCODER
+    tsStreamer.ProcessAudio(audioData, len, duration_ms);
+#endif
+    // the untouched stream itself is only needed in python if the audio is not decoded
+    if (!untouchedStreamEnabled)
+      return;
     py::gil_scoped_acquire acquire;
     py::bytes data((const char*)audioData, len);
-    RUN_IN_ASYNC(ServiceEventHandler, "on_new_audio", data, 0, "aac");    
+    RUN_IN_ASYNC(ServiceEventHandler, "on_new_audio", data, 0, "aac");
   }
 
   virtual void onNewAudio(std::vector<int16_t>&& audioData, int sampleRate, const std::string& mode) override
@@ -176,6 +221,10 @@ public:
       case 0x03: mime_type = "image/png";  break;
       default:   mime_type = "unknown";
     }
+#ifdef HAVE_TS_ENCODER
+    if (!tsStreamer.SetPicture(std::string((const char*)mot_file.data.data(), mot_file.data.size()), mime_type))
+      logStats(statsLogger, serviceInfo + ": failed to decode slideshow picture of type " + mime_type);
+#endif
     py::gil_scoped_acquire acquire;
     py::bytes data((const char*)mot_file.data.data(), mot_file.data.size());
     RUN_IN_ASYNC(ServiceEventHandler, "on_mot", data, mime_type, mot_file.content_name);
@@ -490,6 +539,7 @@ class DabDevice {
         }
       }
       handler.setServiceInfo(info.str());
+      handler.enableUntouchedStream(!decodeAudio);
 
       return rx->addServiceToDecode(handler, "", sadd);
     }
@@ -557,8 +607,36 @@ std::list<std::string> all_channel_names ()
 
 PYBIND11_MODULE(welle_io, m) 
 {
-  py::class_<ServiceEventHandler, PyServiceEventHandler>(m, "ServiceEventHandler")
+  auto serviceEventHandler = py::class_<ServiceEventHandler, PyServiceEventHandler>(m, "ServiceEventHandler")
      .def(py::init<>());
+#ifdef HAVE_TS_ENCODER
+  // Instances created from python (subclasses) are always PyServiceEventHandler instances
+  serviceEventHandler
+     .def("start_ts_stream", [](ServiceEventHandler& self, const std::string& serviceName) {
+         return dynamic_cast<PyServiceEventHandler&>(self).startTsStream(serviceName);
+       }, py::arg("service_name"), py::call_guard<py::gil_scoped_release>())
+     .def("stop_ts_stream", [](ServiceEventHandler& self) {
+         dynamic_cast<PyServiceEventHandler&>(self).stopTsStream();
+       }, py::call_guard<py::gil_scoped_release>());
+#endif
+#ifdef WELLE_TEST_HOOKS
+  // Only for tests without DAB hardware: inject audio units and slideshow pictures like the decoder does
+  serviceEventHandler
+     .def("_test_untouched_stream", [](ServiceEventHandler& self, const py::bytes& data, size_t duration_ms) {
+         std::string audio = data;
+         py::gil_scoped_release release;
+         self.ProcessUntouchedStream((const uint8_t*) audio.data(), audio.size(), duration_ms);
+       })
+     .def("_test_mot", [](ServiceEventHandler& self, const py::bytes& data, int content_sub_type) {
+         std::string picture = data;
+         mot_file_t mot_file;
+         mot_file.data.assign(picture.begin(), picture.end());
+         mot_file.content_sub_type = content_sub_type;
+         mot_file.content_name = "test";
+         py::gil_scoped_release release;
+         self.onMOT(mot_file);
+       });
+#endif
 
   py::class_<ChannelEventHandler, PyChannelEventHandler>(m, "ChannelEventHandler")
      .def(py::init<>());
@@ -579,4 +657,5 @@ PYBIND11_MODULE(welle_io, m)
      .def_property_readonly("lock", &DabDevice::getLock);
 
   m.def("all_channel_names", &all_channel_names);
+
 }

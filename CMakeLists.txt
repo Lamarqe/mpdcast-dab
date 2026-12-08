@@ -49,6 +49,17 @@ else()
     set(AAC_INCLUDE_DIRS ${FAAD_INCLUDE_DIRS})
     set(AAC_LIBRARIES ${FAAD_LIBRARIES})
 endif()
+# MPEG-TS encoder (DAB+ streams with embedded label and slideshow): optional, requires FFmpeg >= 6
+if(PKG_CONFIG_FOUND)
+    pkg_check_modules(FFMPEG_TS QUIET libavcodec>=60 libavutil>=58 libavformat>=60 libswscale>=7)
+endif()
+if(FFMPEG_TS_FOUND)
+    message(STATUS "MPEG-TS encoder: FFmpeg (libavformat ${FFMPEG_TS_libavformat_VERSION})")
+    add_definitions(-DHAVE_TS_ENCODER)
+    set(ts_encoder_sources src/output/ts_encoder.cpp src/output/ts_streamer.cpp)
+else()
+    message(STATUS "MPEG-TS encoder: disabled (FFmpeg >= 6 with libavformat and libswscale not found)")
+endif()
 find_package(Threads REQUIRED)
 find_package(pybind11 REQUIRED)
 
@@ -66,6 +77,7 @@ include_directories(
     src/libs/fec
     ${FFTW3F_INCLUDE_DIRS}
     ${AAC_INCLUDE_DIRS}
+    ${FFMPEG_TS_INCLUDE_DIRS}
     ${LIBRTLSDR_INCLUDE_DIRS}
     ${Python_INCLUDE_DIRS}
 )
@@ -149,7 +161,7 @@ add_definitions("-DBUILD_DATE=\"${BUILD_DATE}\"")
 
 if(BUILD_WELLE_PY)
     set(objectName welle_io)
-    pybind11_add_module(${objectName} SHARED ${welle_py_sources} ${backend_sources} ${input_sources})
+    pybind11_add_module(${objectName} SHARED ${welle_py_sources} ${backend_sources} ${input_sources} ${ts_encoder_sources})
     SET_TARGET_PROPERTIES(${objectName} PROPERTIES LIBRARY_OUTPUT_DIRECTORY  "${CMAKE_SOURCE_DIR}/mpdcast_dab/dabserver")
 
     if(CMAKE_BUILD_TYPE MATCHES Debug)
@@ -163,6 +175,7 @@ if(BUILD_WELLE_PY)
       ${LIBRTLSDR_LIBRARIES}
       ${FFTW3F_LIBRARIES}
       ${AAC_LIBRARIES}
+      ${FFMPEG_TS_LINK_LIBRARIES}
       ${Python_LIBRARIES}
       ${CMAKE_DL_LIBS}
       Threads::Threads

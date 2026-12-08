@@ -35,8 +35,9 @@ DecoderAdapter::DecoderAdapter(ProgrammeHandlerInterface &mr, int16_t bitRate, A
     if (dabModus == AudioServiceComponentType::DABPlus)
     {
         decoder = std::make_unique<SuperframeFilter>(this, decodeAudio, false);
-        if (!decodeAudio)
-            decoder->AddUntouchedStreamConsumer(&mr);
+        // The untouched (LATM) stream is also needed while decoding, e.g. for the MPEG-TS stream.
+        // Its consumer decides whether to process it.
+        decoder->AddUntouchedStreamConsumer(&mr);
     }
     else
         throw std::runtime_error("DecoderAdapter: Unknown service component");

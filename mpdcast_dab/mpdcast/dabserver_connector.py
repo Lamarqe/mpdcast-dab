@@ -50,6 +50,8 @@ class DabserverStation():
       and channel_path_items[1] == 'stream'):
       self.channel_name = channel_path_items[2]
       self.station_name = channel_path_items[3]
+      # MPEG-TS stream variant with embedded metadata: .../stream/11D/BAYERN%203.ts
+      self.station_name = self.station_name.removesuffix('.ts')
       # validate the dab server presence by checking the initial label
       label_path = 'label/current/' + self.channel_name + '/' + self.station_name
       label_url = self.song_url.with_path(label_path)

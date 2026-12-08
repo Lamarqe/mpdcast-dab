@@ -86,6 +86,17 @@ http://192.168.2.48:8864/stream/10C/LIEBLINGSRADIO
 http://192.168.2.48:8864/stream/10C/max%20neo
 ```
 
+#### MPEG-TS streams with embedded label and pictures
+Appending `.ts` to a stream URL (eg `http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG.ts`) delivers the service as MPEG transport stream:
+  * the original DAB+ audio (HE-AAC, passed through without re-encoding)
+  * the slideshow pictures as video track
+  * the dynamic label as ICY stream title
+
+The matching playlist is available via the web UI or `DAB.m3u8?format=ts`.
+The streams can be played with VLC (title and picture) and MPD (title).
+DAB+ audio uses a frame length of 960 samples, which the player must support: VLC does (libfaad), MPD requires FFmpeg >= 9.
+This feature requires FFmpeg >= 6 (libavcodec, libavformat, libswscale) at build time.
+
 Supported Hardware
 ====================
 MpdCast DAB is intended to be used with an RTL-SDR device (https://www.rtl-sdr.com/)
@@ -99,6 +110,7 @@ The following libraries and their development files are needed:
 * Python >= 3.11 
 * FFTW3f
 * FFmpeg >= 9 (libavcodec, libavutil) or libfaad (used if FFmpeg is older than 9)
+* optional: FFmpeg >= 6 (libavformat, libswscale) for MPEG-TS streams with embedded label and pictures
 * librtlsdr
 * pybind11
 
@@ -115,7 +127,7 @@ sudo apt install git build-essential cmake
 2. Install the following packages
 
 ```
-sudo apt install python3-dev libfftw3-dev libavcodec-dev libavutil-dev libfaad-dev librtlsdr-dev pybind11-dev
+sudo apt install python3-dev libfftw3-dev libavcodec-dev libavutil-dev libavformat-dev libswscale-dev libfaad-dev librtlsdr-dev pybind11-dev
 ```
 
 3. Clone MpdCast DAB

@@ -78,6 +78,10 @@ button[disabled]{
 		<form method="get" action="DAB.m3u8">
 			 <button type="submit" id="download_button" disabled="true">Download playlist</button>
 		</form>
+		<form method="get" action="DAB.m3u8">
+			 <input type="hidden" name="format" value="ts">
+			 <button type="submit" id="download_ts_button" disabled="true">Download playlist (MPEG-TS with label and pictures)</button>
+		</form>
   </div>
 </div>
 <div class="rowfull" id=scanner_status>&nbsp;
@@ -116,6 +120,7 @@ function updateScannerDetails() {
 			resp = JSON.parse(this.responseText)
 			document.getElementById("scanner_status").innerHTML = resp.scanner_status
       document.getElementById("download_button").disabled = !resp.download_ready; 
+      document.getElementById("download_ts_button").disabled = !resp.download_ready; 
       progressbar.draw(resp.progress, resp.progress_text)
 		}
 	};

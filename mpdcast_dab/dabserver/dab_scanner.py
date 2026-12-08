@@ -60,12 +60,12 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
       self.ui_status['scanner_status']      = 'Scan started succesfully'
     return { }
 
-  def get_playlist(self, base_url: yarl.URL) -> str:
+  def get_playlist(self, base_url: yarl.URL, suffix: str = '') -> str:
     playlist = '#EXTM3U\n'
     for channel_name, channel_details in self.scan_results.items():
       for service_details in channel_details.values():
         if 'name' in service_details:
-          stream_url = base_url / channel_name / service_details['name']
+          stream_url = base_url / channel_name / (service_details['name'] + suffix)
           playlist+= '#EXTINF:-1,' + service_details['name'] + '\n'
           playlist+= str(stream_url) + '\n'
     return playlist

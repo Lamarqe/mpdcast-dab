@@ -22,8 +22,9 @@ from aiohttp import web
 
 from .radio_controller import RadioController
 from .dab_scanner import DabScanner
-from .service_controller import UnsubscribedError
+from .service_controller import UnsubscribedError, TsEncoderError, ServiceController, TS_ENCODER_AVAILABLE
 from .welle_io import DabDevice
+from .icy_metadata import IcyMetadataInserter
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ class DabServer():
 
     self._radio_controller_obj = RadioController(self._dab_device)
     self._scanner_obj          = DabScanner(self._dab_device)
+    if not TS_ENCODER_AVAILABLE:
+      logger.warning('DAB+ library was built without MPEG-TS encoder. Streams with embedded metadata are disabled.')
     return True
 
   def get_routes(self, prefix: str) -> typing.List[web.AbstractRouteDef]:
@@ -61,6 +64,7 @@ class DabServer():
             web.get('/get_scanner_details', self.get_scanner_details),
             web.post('/start_scan', self.start_scan),
             web.post('/stop_scan', self.stop_scan),
+            web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}.ts', self.get_ts_stream),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_audio),
             web.get(r'/image/current/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_current_image),
             web.get(r'/label/current/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_current_label),
@@ -68,7 +72,9 @@ class DabServer():
             web.get(r'/label/next/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_next_label)]
 
   async def get_scanner_playlist(self, request: web.Request) -> web.Response:
-    resp = self._scanner().get_playlist(request.url.with_path('/stream/').with_name(''))
+    # DAB.m3u8?format=ts returns links to the MPEG-TS streams with embedded label and pictures
+    suffix = '.ts' if request.query.get('format') == 'ts' else ''
+    resp = self._scanner().get_playlist(request.url.with_path('/stream/').with_name(''), suffix)
     return web.Response(body = resp, content_type = 'audio/x-mpegurl')
 
   async def start_scan(self, request: web.Request) -> web.Response:
@@ -171,7 +177,7 @@ class DabServer():
     raise web.HTTPNotFound()
 
 
-  async def get_audio(self, request: web.Request) -> web.StreamResponse:
+  async def _subscribe(self, request: web.Request) -> ServiceController:
     if self._shutdown_in_progress:
       raise web.HTTPServiceUnavailable()
 
@@ -191,6 +197,11 @@ class DabServer():
     service_controller = await self._radio_controller().subscribe_service(channel, service)
     if not service_controller:
       raise web.HTTPServiceUnavailable()
+    return service_controller
+
+  async def get_audio(self, request: web.Request) -> web.StreamResponse:
+    service_controller = await self._subscribe(request)
+    service = request.match_info['service']
 
     # from here on, the device sends us the audio stream
     # send it via stream response until the user cancels it
@@ -221,6 +232,59 @@ class DabServer():
       return response
     except UnsubscribedError:
       return response
+
+    # Make sure above that this line remains unreachable
+    raise web.HTTPInternalServerError()
+
+  async def get_ts_stream(self, request: web.Request) -> web.StreamResponse:
+    """MPEG-TS stream: original DAB+ audio (HE-AAC), slideshow as video track, dynamic label as ICY StreamTitle."""
+    if not TS_ENCODER_AVAILABLE:
+      raise web.HTTPNotImplemented()
+
+    service_controller = await self._subscribe(request)
+    service = request.match_info['service']
+
+    # VLC only evaluates ICY metadata if the server sends icy-name (and only via plain http)
+    headers = {'Content-Type': 'video/mp2t', 'Cache-Control': 'no-cache', 'Connection': 'Close',
+               'icy-name': service}
+    icy = None
+    if request.headers.get('Icy-MetaData') == '1':
+      icy = IcyMetadataInserter()
+      headers['icy-metaint'] = str(icy.metaint)
+
+    unsubscribe = True
+    response = web.StreamResponse(status=200, reason='OK', headers=headers)
+    try:
+      # the TS stream is encoded once per service and shared by all clients
+      service_controller.subscribe_ts(service)
+      await response.prepare(request)
+
+      next_ts_frame, data = await service_controller.new_ts_data()
+      sent_label: str | None = None
+      while True:
+        label = service_controller.data.label or service
+        if icy and label != sent_label:
+          sent_label = label
+          icy.set_title(label)
+
+        if icy:
+          data = icy.process(data)
+        if data:
+          await response.write(data)
+        next_ts_frame, data = await service_controller.new_ts_data(next_ts_frame)
+    except (asyncio.exceptions.CancelledError,
+            asyncio.exceptions.TimeoutError,
+            ConnectionResetError,
+            TsEncoderError):
+      # user cancelled the stream or encoding failed
+      return response
+    except UnsubscribedError:
+      unsubscribe = False
+      return response
+    finally:
+      if unsubscribe:
+        service_controller.unsubscribe_ts()
+        self._radio_controller().unsubscribe_service(service)
 
     # Make sure above that this line remains unreachable
     raise web.HTTPInternalServerError()
