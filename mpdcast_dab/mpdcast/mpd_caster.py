@@ -15,12 +15,14 @@
 """MPD http server stream to google cast sync module."""
 
 import asyncio
+import pathlib
 import re
 import logging
 import dataclasses
 from typing import List, Any, Coroutine
 import tomllib
 import zeroconf
+import aiohttp
 from aiohttp import web
 from yarl import URL
 import pychromecast
@@ -32,7 +34,7 @@ from . import receiver_channel as rc
 from .receiver_channel import ReceiverChannel, ReceiverCommand, ReceiverState, BrowseItem
 from .cast_finder import CastFinder
 from .tvheadend_connector import TvheadendChannel
-from .dabserver_connector import DabserverStation
+from .dabserver_connector import DabserverStation, PICONS_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,8 @@ CAST_PATH     = '/cast_receiver'
 CAST_PAGE     = 'receiver.html'
 DEFAULT_IMAGE = 'https://www.musicpd.org/logo.png'
 RADIO_IMAGE   = CAST_PATH + '/res/radio.png'
+# directory of the DAB station logos, relative to the installation prefix
+PICONS_DIR    = 'picons'
 # pychromecast retries to connect every few seconds, so a disconnect can take that long
 CAST_DISCONNECT_TIMEOUT = 15
 # maximum time to wait for the cast device to load the stream
@@ -178,6 +182,10 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     self._sent_browse_version: str | None = None
     # cover image URLs of the browse items by album (see _get_browse_cover), None if there is no cover
     self._browse_covers: dict[tuple[str, str], str | None] = {}
+    # station logo URLs of the radio browse items by stream URL (see _get_browse_logo), None if there is no logo
+    self._browse_logos: dict[str, str | None] = {}
+    # DAB station logos, named <channel>_<station>.png. Set with the routes (depends on the installation prefix)
+    self._picons_dir: pathlib.Path = pathlib.Path('/usr/share/mpdcast-dab') / PICONS_DIR
     # MPD state last sent to the cast receiver
     self._sent_receiver_state: ReceiverState | None = None
     # serializes loading the stream to the cast device
@@ -352,7 +360,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
 
     if song_file.startswith('http'):
       tvh_channel = TvheadendChannel(song_file)
-      dab_station = DabserverStation(song_file)
+      dab_station = DabserverStation(song_file, self._dab_logo_url(song_file))
 
       if self._dabserver_current_station:
         # Label or image update of a DAB station
@@ -677,7 +685,10 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     items = []
     for song in queue:
       song_file = song.get('file', '')
-      image_url = radio_image if song_file.startswith('http') else await self._get_browse_cover(song)
+      if song_file.startswith('http'):
+        image_url = await self._get_browse_logo(song_file) or radio_image
+      else:
+        image_url = await self._get_browse_cover(song)
       items.append(self._create_browse_item(song, image_url))
     if self._cast.channel.send_browse_content('MPD', items):
       logger.info('Browse content: %d entries of the MPD queue', len(items))
@@ -707,6 +718,26 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       self._browse_covers[key] = cover_url
     return self._browse_covers[key] or DEFAULT_IMAGE
 
+  def _dab_logo_url(self, song_file: str) -> str | None:
+    return DabserverStation(song_file).logo_url(self._picons_dir, self._cast.receiver_url)
+
+  async def _get_browse_logo(self, song_file: str) -> str | None:
+    """
+    Station logo URL of a radio stream: the DAB station logo of the picons directory,
+    otherwise the channel icon of TvHeadend. The lookup is done once per stream URL.
+    """
+    if song_file not in self._browse_logos:
+      logo_url = self._dab_logo_url(song_file)
+      if not logo_url:
+        tvh_channel = TvheadendChannel(song_file)
+        try:
+          if await tvh_channel.initialize():
+            logo_url = await tvh_channel.image_url()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError) as exc:
+          logger.debug('No TvHeadend logo for %s: %s', song_file, str(exc))
+      self._browse_logos[song_file] = logo_url
+    return self._browse_logos[song_file]
+
   @staticmethod
   def _create_browse_item(song: dict[str, Any], image_url: str) -> BrowseItem:
     song_file = song.get('file', '')
@@ -723,5 +754,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
                       is_radio  = is_radio)
 
   def get_routes(self, prefix: str) -> List[web.AbstractRouteDef]:
+    self._picons_dir = pathlib.Path(prefix) / PICONS_DIR
     return (self._mpd.image_cache.get_routes()
-         + [web.static(CAST_PATH, prefix + '/cast_receiver')])
+         + [web.static(CAST_PATH, prefix + '/cast_receiver'),
+            web.static(PICONS_PATH, self._picons_dir)])
