@@ -65,7 +65,11 @@ class DabserverStation():
       try:
         async with aiohttp.ClientSession() as session:
           async with session.get(label_url, timeout=300) as label_response:
-            self.label = await label_response.text()
+            # the dab server is reachable, but has no label (yet) for this station
+            if label_response.status != 200:
+              self.label = ''
+            else:
+              self.label = await label_response.text()
             logger.info('return true')
             return True
 
