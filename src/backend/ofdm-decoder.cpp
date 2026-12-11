@@ -27,6 +27,7 @@
  *  its invocation results in 2 * Tu bits
  */
 
+#include <cmath>
 #include <cstddef>
 #include "ofdm-decoder.h"
 #include "various/profiling.h"
@@ -205,7 +206,7 @@ void OfdmDecoder::decodeDataSymbol(int32_t sym_ix)
      * Note that from here on, we are only interested in the
      * K useful carriers of the FFT output
      */
-    DSPFLOAT sum_l1 = 0;
+    DSPFLOAT sum_amplitude = 0;
     for (int16_t i = 0; i < params.K; i ++) {
         int16_t index = interleaver.mapIn(i);
         if (index < 0)
@@ -219,7 +220,7 @@ void OfdmDecoder::decodeDataSymbol(int32_t sym_ix)
         const DSPCOMPLEX r1 = fft_buffer[index] * conj (phaseReference[index]);
         phaseReference[index] = fft_buffer[index];
         carriers[i] = r1;
-        sum_l1 += l1_norm(r1);
+        sum_amplitude += sqrtf(l1_norm(r1));
 
         if (i % constellationDecimation == 0) {
             constellationPoints.push_back(r1);
@@ -227,18 +228,24 @@ void OfdmDecoder::decodeDataSymbol(int32_t sym_ix)
     }
 
     /**
-     * Scale all carriers of the symbol by a common factor derived from
-     * the mean carrier magnitude. The magnitude of r1 then acts as
-     * reliability information for the viterbi decoder: carriers hit
-     * by a fade or noise give weak softbits instead of full-scale ones.
-     * The factor 1.5 places the mean carrier at roughly 2/3 of full scale.
+     * Weight the softbits of each carrier by its amplitude, which acts as
+     * reliability information for the viterbi decoder: carriers hit by a fade
+     * give weak softbits instead of full-scale ones.
+     * As r1 is the product of two symbols, its magnitude grows with the square
+     * of the channel amplitude. So r1 is normalized to the square root of its
+     * magnitude (the amplitude). The common scale places the mean amplitude
+     * above full scale (0.75), i.e. only weak carriers get reduced softbits.
+     * Measured on DAB+ recordings, this clearly outperforms both per-carrier
+     * normalization and weighting by magnitude.
      */
-    const DSPFLOAT mean_l1 = sum_l1 / params.K;
-    const DSPFLOAT scale = mean_l1 > 0 ? 127.0f / (1.5f * mean_l1) : 0;
+    const DSPFLOAT mean_amplitude = sum_amplitude / params.K;
+    const DSPFLOAT scale = mean_amplitude > 0 ? 127.0f / (0.75f * mean_amplitude) : 0;
     for (int16_t i = 0; i < params.K; i ++) {
+        const DSPFLOAT magnitude = l1_norm(carriers[i]);
+        const DSPFLOAT weight = magnitude > 0 ? scale / sqrtf(magnitude) : 0;
         /// split the real and the imaginary part and scale it
-        ibits[i]            = to_softbit(-real (carriers[i]) * scale);
-        ibits[params.K + i] = to_softbit(-imag (carriers[i]) * scale);
+        ibits[i]            = to_softbit(-real (carriers[i]) * weight);
+        ibits[params.K + i] = to_softbit(-imag (carriers[i]) * weight);
     }
 
     if (sym_ix < 4) {

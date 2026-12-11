@@ -50,19 +50,6 @@ const char* fftPlacementMethodToString(FFTPlacementMethod fft_placement)
     throw std::logic_error("Unhandled fft placement");
 }
 
-const char* freqSyncMethodToString(FreqsyncMethod method)
-{
-    switch (method) {
-        case FreqsyncMethod::CorrelatePRS:
-            return "CorrelatePRS";
-        case FreqsyncMethod::GetMiddle:
-            return "GetMiddle";
-        case FreqsyncMethod::PatternOfZeros:
-            return "PatternOfZeros";
-    }
-    throw std::logic_error("Unhandled freqsyncMethod placement");
-}
-
 RadioReceiver::RadioReceiver(
                 RadioControllerInterface& rci,
                 InputInterface& input,
@@ -104,17 +91,9 @@ void RadioReceiver::stop()
 
 void RadioReceiver::setReceiverOptions(const RadioReceiverOptions rro)
 {
-    string fsm;
-    switch (rro.freqsyncMethod) {
-        case FreqsyncMethod::GetMiddle: fsm = "GetMiddle"; break;
-        case FreqsyncMethod::CorrelatePRS: fsm = "CorrelatePRS"; break;
-        case FreqsyncMethod::PatternOfZeros: fsm = "PatternOfZeros"; break;
-    }
-
     clog << "New Receiver Options: " <<
         "TII: " << rro.decodeTII <<
         " disable coarse corr: " << rro.disableCoarseCorrector <<
-        " freqsync: " << fsm <<
         " fft placement: " << fftPlacementMethodToString(rro.fftPlacementMethod) << endl;
     ofdmProcessor.setReceiverOptions(rro);
 }

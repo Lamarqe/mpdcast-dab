@@ -43,7 +43,6 @@
 #include "ofdm-processor.h"
 
 const char* fftPlacementMethodToString(FFTPlacementMethod fft_placement);
-const char* freqSyncMethodToString(FreqsyncMethod method);
 
 struct RadioReceiverStats {
     std::chrono::system_clock::time_point timeLastFCT0Frame;

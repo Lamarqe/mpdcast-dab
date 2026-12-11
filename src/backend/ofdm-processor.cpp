@@ -44,7 +44,6 @@
 static std::atomic<float> lastValidFrequencyErrorPpm(0.0f);
 //
 #define SEARCH_RANGE        (2 * 36)
-#define CORRELATION_LENGTH  24
 
 /**
   * \brief OFDMProcessor
@@ -100,15 +99,6 @@ OFDMProcessor::OFDMProcessor(
     for (int i = 0; i < INPUT_RATE; i ++)
         oscillatorTable[i] = DSPCOMPLEX(cos(2.0 * M_PI * i / INPUT_RATE),
                 sin(2.0 * M_PI * i / INPUT_RATE));
-
-    //  and for the correlation
-    refArg.resize(CORRELATION_LENGTH);
-    for (int i = 0; i < CORRELATION_LENGTH; i ++)  {
-        refArg[i] = arg(phaseRef[(T_u + i) % T_u] *
-                conj(phaseRef[(T_u + i + 1) % T_u]));
-    }
-
-    correlationVector.resize(SEARCH_RANGE + CORRELATION_LENGTH);
 }
 
 OFDMProcessor::~OFDMProcessor()
@@ -414,12 +404,10 @@ SyncOnPhase:
             }
 
             coarseSyncCounter++;
-            int correction = processPRS(ofdmBuffer.data(), rro.freqsyncMethod);
-            if (correction != 100) {
-                coarseCorrector += correction * params.carrierDiff;
-                if (abs (coarseCorrector) > kHz(35))
-                    coarseCorrector = 0;
-            }
+            int correction = processPRS(ofdmBuffer.data());
+            coarseCorrector += correction * params.carrierDiff;
+            if (abs (coarseCorrector) > kHz(35))
+                coarseCorrector = 0;
         }
         else {
             if (coarseSyncCounter) {
@@ -553,112 +541,42 @@ void OFDMProcessor::set_scanMode(bool b)
     scanMode = b;
 }
 
-#define RANGE 36
-int16_t OFDMProcessor::processPRS(DSPCOMPLEX *v, const FreqsyncMethod& freqsyncMethod)
+/**
+ * Coarse frequency estimation: finds the shift (in carriers) of the received phase
+ * reference symbol by correlating the phase differences of adjacent carriers with
+ * the expected ones, i.e. sum over k of Y[k+s] * conj(Y[k+s+1]) * conj(R[k] * conj(R[k+1])).
+ * Using phase differences removes a common phase error and a linear phase slope
+ * (FFT window position). As all carriers are used, it is robust against a frequency
+ * selective channel and a fractional frequency error.
+ */
+int16_t OFDMProcessor::processPRS(DSPCOMPLEX *v)
 {
-    int16_t i, j, index = 100;
-
     memcpy(fft_buffer, v, T_u * sizeof(DSPCOMPLEX));
     fft_handler.do_FFT();
+    const DSPCOMPLEX *spectrum = fft_buffer;
 
-    switch (freqsyncMethod) {
-        case FreqsyncMethod::GetMiddle:
-            return getMiddle(fft_buffer);
-        case FreqsyncMethod::CorrelatePRS:
-        {
-            //  The "best" approach for computing the coarse frequency
-            //  offset is to look at the spectrum of symbol 0 and relate that
-            //  with the spectrum as it should be, i.e. the refTable
-            //  However, since there might be
-            //  a pretty large phase offset between the incoming data and
-            //  the reference table data, we correlate the
-            //  phase differences between the subsequent carriers rather
-            //  than the values in the segments themselves.
-            //  It seems to work pretty well
-            //
-            //  The phase differences are computed once
-            for (i = 0; i < SEARCH_RANGE + CORRELATION_LENGTH; i ++) {
-                int16_t baseIndex = T_u - SEARCH_RANGE / 2 + i;
-                correlationVector[i] =
-                    arg(fft_buffer[baseIndex % T_u] *
-                    conj(fft_buffer[(baseIndex + 1) % T_u]));
-            }
+    const int32_t maxShift = SEARCH_RANGE / 2;
+    const int32_t halfK = params.K / 2;
+    float bestMetric = -1;
+    int16_t bestShift = 0;
 
-            float    MMax    = 0;
-            for (i = 0; i < SEARCH_RANGE; i ++) {
-                float sum = 0;
-                for (j = 0; j < CORRELATION_LENGTH; j ++) {
-                    sum += abs(refArg [j] * correlationVector[i + j]);
-                    if (sum > MMax) {
-                        MMax = sum;
-                        index = i;
-                    }
-                }
-            }
-
-            //  Now map the index back to the right carrier
-            return T_u - SEARCH_RANGE / 2 + index - T_u;
+    for (int32_t s = -maxShift; s <= maxShift; s++) {
+        DSPCOMPLEX sum = 0;
+        for (int32_t k = -halfK; k < halfK; k++) {
+            // skip the pairs with the unused center carrier
+            if (k == -1 || k == 0)
+                continue;
+            const DSPCOMPLEX y = spectrum[(T_u + k + s) % T_u] *
+                conj(spectrum[(T_u + k + 1 + s) % T_u]);
+            const DSPCOMPLEX r = phaseRef[(T_u + k) % T_u] *
+                conj(phaseRef[(T_u + k + 1) % T_u]);
+            sum += y * conj(r);
         }
-        case FreqsyncMethod::PatternOfZeros:
-        {
-            //  An alternative way is to look at a special pattern consisting
-            //  of zeros in the row of args between successive carriers.
-            float Mmin   = 1000;
-            for (i = T_u - SEARCH_RANGE / 2; i < T_u + SEARCH_RANGE / 2; i ++) {
-                float a1  =  abs (abs (arg (fft_buffer [(i + 1) % T_u] *
-                                conj (fft_buffer [(i + 2) % T_u])) / M_PI) - 1);
-                float a2  =  abs (abs (arg (fft_buffer [(i + 2) % T_u] *
-                                conj (fft_buffer [(i + 3) % T_u])) / M_PI) - 1);
-                float a3   = abs (arg (fft_buffer [(i + 3) % T_u] *
-                            conj (fft_buffer [(i + 4) % T_u])));
-                float a4   = abs (arg (fft_buffer [(i + 4) % T_u] *
-                            conj (fft_buffer [(i + 5) % T_u])));
-                float a5   = abs (arg (fft_buffer [(i + 5) % T_u] *
-                            conj (fft_buffer [(i + 6) % T_u])));
-                float b1   = abs (abs (arg (fft_buffer [(i + 16 + 1) % T_u] *
-                                conj (fft_buffer [(i + 16 + 3) % T_u])) / M_PI) - 1);
-                float b2   = abs (arg (fft_buffer [(i + 16 + 3) % T_u] *
-                            conj (fft_buffer [(i + 16 + 4) % T_u])));
-                float b3   = abs (arg (fft_buffer [(i + 16 + 4) % T_u] *
-                            conj (fft_buffer [(i + 16 + 5) % T_u])));
-                float b4   = abs (arg (fft_buffer [(i + 16 + 5) % T_u] *
-                            conj (fft_buffer [(i + 16 + 6) % T_u])));
-                float sum = a1 + a2 + a3 + a4 + a5 + b1 + b2 + b3 + b4;
-                if (sum < Mmin) {
-                    Mmin = sum;
-                    index = i;
-                }
-            }
-            return index - T_u;
+        const float metric = norm(sum);
+        if (metric > bestMetric) {
+            bestMetric = metric;
+            bestShift = s;
         }
     }
-    throw std::logic_error("Unimplemented freqsyncMethod");
-}
-
-int16_t OFDMProcessor::getMiddle (DSPCOMPLEX *v)
-{
-    int16_t     i;
-    DSPFLOAT    sum = 0;
-    int16_t     maxIndex = 0;
-    DSPFLOAT    oldMax  = 0;
-    //
-    //  basic sum over K carriers that are - most likely -
-    //  in the range
-    //  The range in which the carrier should be is
-    //  T_u / 2 - K / 2 .. T_u / 2 + K / 2
-    //  We first determine an initial sum over params.K carriers
-    for (i = 40; i < params.K + 40; i ++)
-        sum += abs (v [(T_u / 2 + i) % T_u]);
-    //
-    //  Now a moving sum, look for a maximum within a reasonable
-    //  range (around (T_u - K) / 2, the start of the useful frequencies)
-    for (i = 40; i < T_u - (params.K - 40); i ++) {
-        sum -= abs (v [(T_u / 2 + i) % T_u]);
-        sum += abs (v [(T_u / 2 + i + params.K) % T_u]);
-        if (sum > oldMax) {
-            sum = oldMax;
-            maxIndex = i;
-        }
-    }
-    return maxIndex - (T_u - params.K) / 2;
+    return bestShift;
 }

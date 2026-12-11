@@ -32,9 +32,6 @@
 
 #pragma once
 
-// see OFDMProcessor::processPRS() for more information about these methods
-enum class FreqsyncMethod { GetMiddle = 0, CorrelatePRS = 1, PatternOfZeros = 2 };
-
 enum class FFTPlacementMethod {
     /* Old method: places the FFT on the strongest peak, which must be at least
      * 3 times as high as the average.
@@ -77,9 +74,5 @@ struct RadioReceiverOptions {
     // Good receivers with accurate clocks do not need the coarse corrector.
     // Disabling it can accelerate lock.
     bool disableCoarseCorrector = false;
-
-    // Which method to use for the freqsyncmethod used in the coarse corrector.
-    // Has no effect when coarse corrector is disabled.
-    FreqsyncMethod freqsyncMethod = FreqsyncMethod::PatternOfZeros;
 };
 

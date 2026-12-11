@@ -104,8 +104,6 @@ class OFDMProcessor
         uint32_t ofdmBufferIndex = 0;
         PhaseReference phaseRef;
         OfdmDecoder ofdmDecoder;
-        std::vector<float> correlationVector;
-        std::vector<float> refArg;
 
         bool scanMode = false;
         int attempts = 0;
@@ -118,8 +116,7 @@ class OFDMProcessor
         DSPCOMPLEX getSample(int32_t);
         void getSamples(DSPCOMPLEX *, int16_t, int32_t);
         void run(void);
-        int16_t processPRS(DSPCOMPLEX *v, const FreqsyncMethod& freqsyncMethod);
-        int16_t getMiddle(DSPCOMPLEX *);
+        int16_t processPRS(DSPCOMPLEX *v);
 };
 #endif
 
