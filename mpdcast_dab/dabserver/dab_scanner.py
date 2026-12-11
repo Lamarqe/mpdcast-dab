@@ -33,6 +33,8 @@ UiStatus = typing.TypedDict('UiStatus', {'scanner_status': str,
 
 class DabScanner(ChannelEventHandler, ChannelEventPass):
   SERVICE_DISCOVERY_TIMEOUT = 10
+  # additional time to wait for service labels which were not received yet (eg weak signal)
+  SERVICE_LABEL_TIMEOUT = 10
 
   def __init__(self, device: DabDevice) -> None:
     ChannelEventHandler.__init__(self)
@@ -64,7 +66,8 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
     playlist = '#EXTM3U\n'
     for channel_name, channel_details in self.scan_results.items():
       for service_details in channel_details.values():
-        if 'name' in service_details:
+        # services without label can not be addressed (the stream URL contains the name)
+        if service_details.get('name'):
           stream_url = base_url / channel_name / (service_details['name'] + suffix)
           playlist+= '#EXTINF:-1,' + service_details['name'] + '\n'
           playlist+= str(stream_url) + '\n'
@@ -80,7 +83,7 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
       self.ui_status['progress'] = progress
       for services in self.scan_results.values():
         for service_details in services.values():
-          if 'name' in service_details:
+          if service_details.get('name'):
             discovered_services+= 1
       self.ui_status['progress_text'] = str(progress) + '% (' + str(scanned_channels)
       self.ui_status['progress_text']+= ' of ' + str(number_of_channels) + ' channels)'
@@ -111,12 +114,8 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
         if self._is_signal:
           # wait for service detection
           await asyncio.sleep(DabScanner.SERVICE_DISCOVERY_TIMEOUT)
-
-          # collect service names
-          for service_id in self.scan_results[channel].keys():
-            name = self._dab_device.get_service_name(service_id).rstrip()
-            self.scan_results[channel][service_id]['name'] = name
-            service_count+= 1
+          await self._collect_service_names(channel)
+          service_count+= sum(1 for details in self.scan_results[channel].values() if details.get('name'))
 
         self._dab_device.reset_channel()
     except asyncio.CancelledError:
@@ -130,6 +129,18 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
       self.ui_status['download_ready'] = bool(service_count > 0)
 
     self.ui_status['scanner_status'] = 'Scan finished. Found ' + str(service_count) + ' radio services.'
+
+  async def _collect_service_names(self, channel: str) -> None:
+    services = self.scan_results[channel]
+    for _ in range(DabScanner.SERVICE_LABEL_TIMEOUT + 1):
+      for service_id, details in services.items():
+        if not details.get('name'):
+          details['name'] = self._dab_device.get_service_name(service_id).rstrip()
+      if all(details['name'] for details in services.values()):
+        return
+      await asyncio.sleep(1)
+    missing = sum(1 for details in services.values() if not details.get('name'))
+    logger.warning('Channel %s: no label received for %d service(s). They are skipped.', channel, missing)
 
   async def on_service_detected(self, service_id: int) -> None:
     current_channel = list(self.scan_results.keys())[-1]
