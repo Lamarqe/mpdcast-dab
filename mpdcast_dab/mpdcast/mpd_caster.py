@@ -17,6 +17,7 @@
 import asyncio
 import pathlib
 import re
+import time
 import logging
 import dataclasses
 from typing import List, Any, Coroutine
@@ -55,8 +56,18 @@ PICONS_DIR    = 'picons'
 CAST_DISCONNECT_TIMEOUT = 15
 # maximum time to wait for the cast device to load the stream
 CAST_LOAD_TIMEOUT = 30
+# maximum time to wait for the MPD http stream to deliver data before loading it on the cast device
+STREAM_START_TIMEOUT = 30
+# time to wait before reconnecting to MPD after a failed connection attempt
+MPD_RETRY_DELAY = 10
 # maximum number of MPD queue entries selectable on touch displays
 BROWSE_MAX_ITEMS = 50
+# deviation (in seconds) of the MPD song position from the expected one, which is considered as a seek
+SEEK_DETECTION_TOLERANCE = 3
+# cast stream types: radio streams are live, songs are seekable (via MPD).
+# The touch UI of the cast device (Nest Hub) does not offer seeking within live streams.
+STREAM_TYPE_LIVE     = 'LIVE'
+STREAM_TYPE_BUFFERED = 'BUFFERED'
 
 class MpdConfig():
   def __init__(self, filename: str) -> None:
@@ -114,11 +125,25 @@ class MpdConfig():
       raise SyntaxError('No cast device name defined')
 
 
+@dataclasses.dataclass(frozen=True)
+class Progress:
+  """Position within the current song or show, shown as progress bar by the cast receiver"""
+  elapsed:  float
+  duration: float
+  # seeking is done by MPD (seekcur), so only songs of MPD (no radio streams) are seekable
+  seekable: bool = False
+
+  def custom_data(self) -> dict[str, Any]:
+    return {'progress': {'elapsed': self.elapsed, 'duration': self.duration, 'seekable': self.seekable}}
+
+
 @dataclasses.dataclass
 class CastData:
   title:     str = ''
   artist:    str = ''
   image_url: str = ''
+  # None: live stream without progress bar
+  progress:  Progress | None = None
 
 class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
                 pychromecast.socket_client.ConnectionStatusListener,
@@ -147,6 +172,19 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     config:      MpdConfig
     image_cache: ImageRequestHandler
     client:      mpd.asyncio.MPDClient
+
+  @dataclasses.dataclass
+  class StreamStatus:
+    """The stream loaded on the cast device"""
+    # stream type (STREAM_TYPE_LIVE / STREAM_TYPE_BUFFERED), None if no stream is loaded
+    type:          str | None   = None
+    # MPD song position last sent to the cast receiver: (song id, elapsed, time.monotonic() when sent).
+    # Used to detect seeks of other MPD clients. None if the current song is not seekable.
+    sent_position: tuple[str, float, float] | None = None
+    # True while a seek requested by the cast receiver is processed (no seek detection meanwhile)
+    seeking:       bool         = False
+    # latest seek position requested by the cast receiver, not yet processed
+    seek_target:   float | None = None
 
   @dataclasses.dataclass
   class UpdateTasks:
@@ -192,6 +230,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     self._load_lock: asyncio.Lock = asyncio.Lock()
     # running MPD commands, triggered by the cast receiver
     self._command_tasks: set[asyncio.Task] = set()
+    self._stream = self.StreamStatus()
 
   def initialize(self) -> bool:
     return self._mpd.config.initialize()
@@ -212,6 +251,11 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       try:
         # run the cast (until chromecast or MPD disconnect)
         await self.cast_until_connection_lost()
+      except (OSError, mpd.base.ConnectionError) as exc:
+        logger.error('Connection to MPD at %s:%d failed: %s. Retrying in %d seconds.',
+                     self._mpd_host, self._mpd.config.port, str(exc) or type(exc).__name__, MPD_RETRY_DELAY)
+        self._mpd.client.disconnect()
+        await asyncio.sleep(MPD_RETRY_DELAY)
       except asyncio.CancelledError:
         self._mpd.client.stop()
         self._mpd.client.disconnect()
@@ -259,15 +303,27 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
   def load_media_failed(self, queue_item_id: int, error_code: int) -> None:
     pass
 
-  async def _handle_mpd_start_play(self, reload: bool = False) -> bool:
+  @staticmethod
+  def _get_stream_type(song_info: dict[str, Any] | None) -> str:
+    if song_info and not song_info.get('file', '').startswith('http'):
+      return STREAM_TYPE_BUFFERED
+    return STREAM_TYPE_LIVE
+
+  async def _handle_mpd_start_play(self, reload: bool = False, if_stream_type_changed: bool = False) -> bool:
     """
     Start the cast receiver app and let it play the MPD stream.
     With reload, the stream is reloaded in the already running receiver app,
     eg to resume after a pause without playing the outdated stream buffer.
+    With if_stream_type_changed, the stream is only reloaded if the current MPD entry
+    requires another stream type (radio <-> song).
     """
     async with self._load_lock:
       if not (self._cast.chromecast and self._cast.controller):
         return False
+      current_mpd_song = await self._mpd.client.currentsong()
+      stream_type = self._get_stream_type(current_mpd_song)
+      if if_stream_type_changed and stream_type == self._stream.type:
+        return True
 
       previous_session_id = None
       if reload:
@@ -281,10 +337,15 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
 
       args: dict[str, Any] = {}
       args["content_type"] = "audio/mpga"
-      if reload and self._sent_cast_data:
-        # keep showing the current song details instead of the generic title
+      # Radio streams are live. Songs are loaded as buffered stream: the stream itself is endless
+      # and not seekable, but the receiver forwards seeks within the song to MPD.
+      args["stream_type"]  = stream_type
+      # Show the song details already while the cast device loads the stream (takes several seconds).
+      # The full details (eg progress, DAB labels) follow once the stream is loaded.
+      load_data = self._sent_cast_data if reload else await self._get_load_cast_data(current_mpd_song)
+      if load_data:
         args["metadata"] = self._cast.controller.build_music_track_media_metadata(
-          self._sent_cast_data.title, self._sent_cast_data.artist, self._sent_cast_data.image_url)
+          load_data.title, load_data.artist, load_data.image_url)
       else:
         args["title"] = "Streaming MPD"
 
@@ -295,6 +356,9 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         cast_url = self._cast.receiver_url.origin().with_port(self._mpd.config.streaming_port)
       else:
         cast_url = URL.build(scheme = 'http', host = self._mpd_host, port = self._mpd.config.streaming_port)
+      start_time = time.monotonic()
+      await self._wait_for_stream(cast_url)
+      stream_time = time.monotonic()
       self._cast.media_event.clear()
       self._cast.controller.play_media(str(cast_url), **args)
       try:
@@ -302,8 +366,51 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       except TimeoutError:
         logger.warning('Timeout while waiting for the cast device to load the stream')
         return False
+      logger.info('Stream loaded on the cast device: waited %.1f s for the MPD stream, loading took %.1f s',
+                  stream_time - start_time, time.monotonic() - stream_time)
       self._cast_active = True
+      self._stream.type = stream_type
       return True
+
+  async def _get_load_cast_data(self, song_info: dict[str, Any] | None) -> CastData | None:
+    """Basic song details for the initial load of the stream: title, artist and cover / station logo."""
+    if not song_info:
+      return None
+    cast_data = CastData(image_url = DEFAULT_IMAGE)
+    song_file = song_info.get('file', '')
+    try:
+      if song_file.startswith('http'):
+        self._fill_stream_cast_data(cast_data, song_info)
+        cast_data.image_url = (await self._get_browse_logo(song_file)
+                               or str(self._cast.receiver_url.with_path(RADIO_IMAGE)))
+      else:
+        await self._fill_cast_data(cast_data, song_info)
+    except mpd.base.CommandError as exc:
+      logger.warning('Failed to read the song details: %s', str(exc))
+      return None
+    return cast_data
+
+  @staticmethod
+  async def _wait_for_stream(url: URL) -> bool:
+    """
+    Waits until the MPD http stream delivers data. MPD opens the httpd output only when the audio data
+    is available. For radio streams (eg DAB+), this can take several seconds after MPD reports 'play'.
+    Loading the stream on the cast device before fails (and is not retried by the cast device).
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + STREAM_START_TIMEOUT
+    async with aiohttp.ClientSession() as session:
+      while loop.time() < deadline:
+        try:
+          timeout = aiohttp.ClientTimeout(total = max(1.0, deadline - loop.time()))
+          async with session.get(url, timeout = timeout) as response:
+            if response.status == 200 and await response.content.readany():
+              return True
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+          pass
+        await asyncio.sleep(0.5)
+    logger.warning('MPD stream %s did not deliver data within %d seconds', url, STREAM_START_TIMEOUT)
+    return False
 
   async def _wait_for_new_media_session(self, previous_session_id: int | None) -> None:
     while True:
@@ -317,6 +424,8 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     # reset before quitting the app, so that new_cast_status does not consider it as closed externally
     self._cast_active = False
     self._sent_cast_data = None
+    self._stream.sent_position = None
+    self._stream.type          = None
     self._stop_update_tasks()
     if self._cast.chromecast and self._cast.chromecast.status.app_id == APP_LOCAL:
       self._cast.chromecast.wait()
@@ -368,6 +477,9 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       elif await tvh_channel.initialize():
         # new TvHeadend URL or EPG update
         await tvh_channel.fill_cast_data(cast_data)
+        show_progress = tvh_channel.get_show_progress()
+        if show_progress:
+          cast_data.progress = Progress(*show_progress)
         remaining_time = tvh_channel.get_remaining_show_time()
         if remaining_time:
           tvh_coro = self._handle_mpd_new_song_delayed(song_info, remaining_time + 10)
@@ -390,13 +502,22 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         logger.exception('Received exception from MPD')
         logger.exception(str(exc))
 
+    self._send_cast_data(cast_data, song_info)
+
+  def _send_cast_data(self, cast_data: CastData, song_info: dict[str, Any]) -> None:
     if self._cast.chromecast:
       self._cast.chromecast.wait()
-      logger.info('update details: title: %s artist: %s image_url: %s',
-                  cast_data.title, cast_data.artist, cast_data.image_url)
+      logger.info('update details: title: %s artist: %s image_url: %s progress: %s',
+                  cast_data.title, cast_data.artist, cast_data.image_url, cast_data.progress)
       if self._cast.controller:
-        self._cast.controller.set_music_track_media_metadata(cast_data.title, cast_data.artist, cast_data.image_url)
+        self._cast.controller.set_music_track_media_metadata(
+          cast_data.title, cast_data.artist, cast_data.image_url,
+          cast_data.progress.custom_data() if cast_data.progress else None)
         self._sent_cast_data = cast_data
+        if cast_data.progress and cast_data.progress.seekable:
+          self._stream.sent_position = (str(song_info.get('id')), cast_data.progress.elapsed, time.monotonic())
+        else:
+          self._stream.sent_position = None
 
   @staticmethod
   def _fill_stream_cast_data(cast_data: CastData, song_info: dict[str, Any]) -> None:
@@ -423,6 +544,29 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       picture_dict = await self._mpd.client.readpicture(song_file)
       if picture_dict:
         cast_data.image_url = self._mpd.image_cache.store_song_picture(song_file, picture_dict)
+
+    cast_data.progress = self._get_song_progress(await self._mpd.client.status())
+
+  @staticmethod
+  def _get_song_progress(mpd_status: dict[str, Any]) -> Progress | None:
+    try:
+      elapsed  = float(mpd_status['elapsed'])
+      duration = float(mpd_status['duration'])
+    except (KeyError, ValueError):
+      return None
+    if duration <= 0:
+      return None
+    return Progress(elapsed, duration, seekable = True)
+
+  def _song_position_jumped(self, mpd_status: dict[str, Any]) -> bool:
+    """Detects a seek within the current song, eg by another MPD client."""
+    if self._stream.seeking or not self._stream.sent_position or mpd_status.get('state') != 'play':
+      return False
+    song_id, elapsed, sent_time = self._stream.sent_position
+    if mpd_status.get('songid') != song_id or 'elapsed' not in mpd_status:
+      return False
+    expected = elapsed + time.monotonic() - sent_time
+    return abs(float(mpd_status['elapsed']) - expected) > SEEK_DETECTION_TOLERANCE
 
   def new_cast_status(self, status: pychromecast.controllers.receiver.CastStatus) -> None:
     # Called from the pychromecast thread, so only notify the event loop.
@@ -535,13 +679,25 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
 
         if self._cast_active:
           self._update_receiver_state(mpd_client_status)
-          await self._update_browse_content(mpd_client_status)
 
         current_mpd_song = await self._mpd.client.currentsong()
+        if (self._cast_active and mpd_state == 'play' and current_mpd_song
+            and self._get_stream_type(current_mpd_song) != self._stream.type):
+          # switch between radio and song: reload with the matching stream type
+          await self._handle_mpd_start_play(reload = True, if_stream_type_changed = True)
+          processed_mpd_song = ''
         if self._cast_active and current_mpd_song and current_mpd_song != processed_mpd_song:
           logger.info('current_mpd_song: %s', current_mpd_song)
           await self._handle_mpd_new_song(current_mpd_song)
           processed_mpd_song = current_mpd_song
+        elif self._cast_active and current_mpd_song and self._song_position_jumped(mpd_client_status):
+          logger.info('Song position changed to %s', mpd_client_status.get('elapsed'))
+          await self._handle_mpd_new_song(current_mpd_song)
+
+        if self._cast_active:
+          # Only after the song details: building the browse content reads the covers
+          # of all albums in the MPD queue, which takes several seconds on a new queue.
+          await self._update_browse_content(mpd_client_status)
     except mpd.base.ConnectionError:
       # Connection to MPD lost
       self._handle_mpd_stop_play()
@@ -582,6 +738,8 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         await self._set_mpd_repeat_mode(command.repeat_mode)
       elif command.command == rc.COMMAND_SELECT and command.entity:
         await self._execute_select_command(command)
+      elif command.command == rc.COMMAND_SEEK and command.position is not None:
+        await self._execute_seek_command(command.position)
     except (mpd.base.CommandError, mpd.base.ConnectionError, ValueError) as exc:
       logger.warning('Failed to execute command %s: %s', command.command, str(exc))
     # The resulting MPD changes are reported via idle and processed in _process_mpd_events
@@ -599,6 +757,42 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       current_mpd_song = await self._mpd.client.currentsong()
       if current_mpd_song:
         await self._handle_mpd_new_song(current_mpd_song)
+
+  async def _execute_seek_command(self, position: float) -> None:
+    """
+    Seeks are processed one after another, only the latest requested position counts:
+    reloading the stream takes several seconds, during which further seeks may arrive (eg dragging).
+    """
+    self._stream.seek_target = position
+    if self._stream.seeking:
+      # the running seek picks up the new position
+      return
+    self._stream.seeking = True
+    try:
+      while self._stream.seek_target is not None:
+        target, self._stream.seek_target = self._stream.seek_target, None
+        current_mpd_song = await self._mpd.client.currentsong()
+        if not current_mpd_song or current_mpd_song.get('file', '').startswith('http'):
+          # radio streams are not seekable
+          continue
+        logger.info('Seeking to %.1f s', target)
+        await self._mpd.client.seekcur(f'{target:.1f}')
+        if self._newer_seek_requested():
+          # a newer position was requested meanwhile
+          continue
+        if (await self._mpd.client.status())['state'] == 'play':
+          # reload the stream, otherwise the buffer of the old position would be played first
+          await self._handle_mpd_start_play(reload = True)
+        # (when paused, the stream gets reloaded on resume)
+        if not self._newer_seek_requested():
+          await self._handle_mpd_new_song(await self._mpd.client.currentsong() or current_mpd_song)
+    finally:
+      self._stream.seeking     = False
+      self._stream.seek_target = None
+
+  def _newer_seek_requested(self) -> bool:
+    # (a method, as the position may be changed by another command while awaiting)
+    return self._stream.seek_target is not None
 
   async def _execute_select_command(self, command: ReceiverCommand) -> None:
     """
@@ -620,6 +814,8 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         await asyncio.wait_for(self._wait_for_new_media_session(previous_session_id), CAST_LOAD_TIMEOUT)
       except TimeoutError:
         logger.warning('Timeout while waiting for the cast device to load the selected entry')
+      # the receiver loads the selected entry with the matching stream type
+      self._stream.type = self._get_stream_type(await self._mpd.client.currentsong())
     # Send the full details to the new queue item, also if the selected song was already playing
     # (no song change reported by MPD then).
     current_mpd_song = await self._mpd.client.currentsong()

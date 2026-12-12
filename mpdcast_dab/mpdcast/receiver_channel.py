@@ -35,8 +35,9 @@ COMMAND_STOP     = 'stop'
 COMMAND_SHUFFLE  = 'shuffle'
 COMMAND_REPEAT   = 'repeat'
 COMMAND_SELECT   = 'select'
+COMMAND_SEEK     = 'seek'
 COMMANDS = (COMMAND_NEXT, COMMAND_PREVIOUS, COMMAND_PLAY, COMMAND_PAUSE,
-            COMMAND_STOP, COMMAND_SHUFFLE, COMMAND_REPEAT, COMMAND_SELECT)
+            COMMAND_STOP, COMMAND_SHUFFLE, COMMAND_REPEAT, COMMAND_SELECT, COMMAND_SEEK)
 
 # Entities of the browse items (selectable on touch displays). Must match receiver.js
 ENTITY_QUEUE_PREFIX = 'mpdcast:queue:'
@@ -60,6 +61,8 @@ class ReceiverCommand:
   # id of the select request, to be confirmed via send_selected.
   # (not named requestId in the messages: pychromecast overwrites that field in all sent messages)
   selection_id: int | None = None
+  # seek target: position within the current song in seconds
+  position:    float | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -82,7 +85,8 @@ class BrowseItem:
 
 class ReceiverChannel(BaseController):
   """
-  Receives the commands (next, previous, play, pause, stop, shuffle, repeat) of the cast receiver
+  Receives the commands (next, previous, play, pause, stop, shuffle, repeat, select, seek)
+  and the errors of the cast receiver
   and informs the cast receiver about the MPD state.
   """
 
@@ -92,6 +96,9 @@ class ReceiverChannel(BaseController):
     self._command_callback = command_callback
 
   def receive_message(self, _message: Any, data: dict) -> bool:
+    if data.get('type') == 'ERROR':
+      logger.warning('Error in cast receiver: %s', data.get('message'))
+      return True
     if data.get('type') != 'COMMAND':
       return False
     command     = data.get('command')
@@ -99,15 +106,28 @@ class ReceiverChannel(BaseController):
     shuffle     = data.get('shuffle')
     entity      = data.get('entity')
     selection_id = data.get('selectionId')
-    if (command not in COMMANDS
-        or (command == COMMAND_REPEAT and repeat_mode not in REPEAT_MODES)
-        or (command == COMMAND_SELECT and not (isinstance(entity, str) and entity.startswith(ENTITY_QUEUE_PREFIX)))):
+    position    = data.get('position')
+    seek_position = float(position) if isinstance(position, (int, float)) else None
+    if not isinstance(command, str) or not self._is_valid_command(command, repeat_mode, entity, position):
       logger.warning('Received invalid command from cast receiver: %s', data)
       return False
     self._command_callback(ReceiverCommand(command, repeat_mode,
                                            shuffle if isinstance(shuffle, bool) else None,
                                            entity if command == COMMAND_SELECT else None,
-                                           selection_id if isinstance(selection_id, int) else None))
+                                           selection_id if isinstance(selection_id, int) else None,
+                                           seek_position if command == COMMAND_SEEK else None))
+    return True
+
+  @staticmethod
+  def _is_valid_command(command: str, repeat_mode: Any, entity: Any, position: Any) -> bool:
+    if command not in COMMANDS:
+      return False
+    if command == COMMAND_REPEAT:
+      return repeat_mode in REPEAT_MODES
+    if command == COMMAND_SELECT:
+      return isinstance(entity, str) and entity.startswith(ENTITY_QUEUE_PREFIX)
+    if command == COMMAND_SEEK:
+      return isinstance(position, (int, float)) and not isinstance(position, bool) and position >= 0
     return True
 
   def send_state(self, state: ReceiverState) -> bool:

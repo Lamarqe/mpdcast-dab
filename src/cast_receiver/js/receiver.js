@@ -55,10 +55,54 @@ castDebugLogger.loggerLevelByTags = {
 playerManager.addEventListener(
   cast.framework.events.EventType.ERROR, (event) => {
     if (event) {
-    castDebugLogger.error(LOG_RECEIVER_TAG,
-      'Error occured. Detailed Error Code: ' + event.detailedErrorCode);
-		}
+      reportError('Error occured. Detailed Error Code: ' + event.detailedErrorCode);
+    }
 });
+
+/*
+ * Progress bar.
+ * The sender adds the position of songs (and TvHeadend shows with EPG data) to the metadata update:
+ *   customData: {progress: {elapsed: <seconds>, duration: <seconds>, seekable: bool}}
+ * The progress is set as section of the stream in the metadata (needed by the touch UI).
+ * Radio stations are loaded as LIVE stream: shown without progress, TvHeadend shows with section.
+ * Songs are loaded as BUFFERED stream (touch displays do not offer seeking within live streams).
+ * The position of the song / show within the endless stream is kept in currentSection.
+ * The media status reports the position within the song / show (see sectionRelativeStatus),
+ * as used by all UIs (touch UI and senders). Seeking (only songs) is forwarded to the sender (MPD seekcur),
+ * which then reloads the stream.
+ */
+// the current song / show: start in media time, duration and whether it is seekable (MPD songs), or null
+let currentSection = null;
+
+// whether the current section is a seekable song
+function isSeekableSong() {
+  return Boolean(currentSection && currentSection.seekable);
+}
+
+// Applies the progress of a metadata update to the given media information (and sets currentSection).
+// It is applied to the queue item (QUEUE_UPDATE interceptor) as well as to the media information
+// of the player (REQUEST_QUEUE_UPDATE listener): CAF applies the media of the item, including its duration,
+// but the listener is called before the interceptor. So both need it, independent of their order.
+function applyProgress(media, customData) {
+  const progress = customData && customData.progress;
+  const valid = progress && typeof progress.elapsed === 'number' && progress.duration > 0;
+  const start = valid ? playerManager.getCurrentTimeSec() - progress.elapsed : 0;
+  currentSection = valid ? {start: start, duration: progress.duration, seekable: Boolean(progress.seekable)}
+                         : null;
+  if (isSeekableSong()) {
+    // The endless stream has an infinite duration, for which the touch UI does not offer seeking.
+    media.duration = currentSection.start + currentSection.duration;
+  }
+  if (media.metadata) {
+    if (valid) {
+      media.metadata.sectionStartTimeInMedia = start;
+      media.metadata.sectionDuration         = progress.duration;
+    } else {
+      delete media.metadata.sectionStartTimeInMedia;
+      delete media.metadata.sectionDuration;
+    }
+  }
+}
 
 /*
  * Apply metadata changes on the current queue item directly to the player
@@ -74,7 +118,13 @@ playerManager.addEventListener(
       if (item.itemId == currentId)  {
         let mediaInformation = playerManager.getMediaInformation();
         mediaInformation.metadata = item.media.metadata;
+        try {
+          applyProgress(mediaInformation, item.customData);
+        } catch (error) {
+          reportError(`Failed to apply progress: ${error}`);
+        }
         playerManager.setMediaInformation(mediaInformation);
+        updateSupportedCommands();
       }
     });
 });
@@ -86,22 +136,25 @@ playerManager.addEventListener(
  * Requests of the cast senders (eg Google Home app, Android media notification, touch display
  * or voice commands) are therefore forwarded to the mpdcast sender via a custom namespace:
  *   receiver -> sender: {type: 'COMMAND', command: 'next' | 'previous' | 'play' | 'pause' | 'stop'
- *                                                  | 'shuffle' | 'repeat' | 'select',
+ *                                                  | 'shuffle' | 'repeat' | 'select' | 'seek',
  *                        shuffle: bool (optional), repeatMode: <RepeatMode>, entity: string,
- *                        selectionId: number}
+ *                        selectionId: number, position: number (seconds within the song)}
  * In return, the mpdcast sender informs us about the MPD state and the selectable MPD queue entries:
  *   sender -> receiver: {type: 'STATE', hasNext: bool, hasPrevious: bool, paused: bool,
  *                        shuffle: bool, repeatMode: <RepeatMode>}
  *   sender -> receiver: {type: 'BROWSE', title: string,
  *                        items: [{entity, title, subtitle, image, isRadio}]}
  *   sender -> receiver: {type: 'SELECTED', selectionId: number}
+ * Errors of the receiver are reported to the sender as well (see reportError):
+ *   receiver -> sender: {type: 'ERROR', message: string}
  * (pychromecast overwrites a field named requestId in all messages, so selectionId is used)
  */
 const MPDCAST_NAMESPACE = 'urn:x-cast:com.github.lamarqe.mpdcast';
 
 const Command = cast.framework.messages.Command;
+// The stream itself is not seekable. SEEK is only added for songs of MPD, see updateSupportedCommands
 const BASE_COMMANDS =
-  Command.ALL_BASIC_MEDIA |
+  (Command.ALL_BASIC_MEDIA & ~Command.SEEK) |
   Command.STREAM_TRANSFER |
   Command.QUEUE_SHUFFLE |
   Command.QUEUE_REPEAT;
@@ -109,14 +162,24 @@ const BASE_COMMANDS =
 // repeat / random mode of MPD, reported in every media status (to the senders and the player UI)
 let mpdRepeatMode = cast.framework.messages.RepeatMode.REPEAT_OFF;
 let mpdShuffle    = false;
+// queue commands supported by MPD in its current state
+let mpdQueueCommands = 0;
+
+function updateSupportedCommands() {
+  let commands = BASE_COMMANDS | mpdQueueCommands;
+  if (isSeekableSong()) {
+    commands |= Command.SEEK;
+  }
+  playerManager.setSupportedMediaCommands(commands, false);
+}
 
 function applyMpdState(state) {
-  let commands = BASE_COMMANDS;
+  mpdQueueCommands = 0;
   if (state.hasNext) {
-    commands |= Command.QUEUE_NEXT;
+    mpdQueueCommands |= Command.QUEUE_NEXT;
   }
   if (state.hasPrevious) {
-    commands |= Command.QUEUE_PREV;
+    mpdQueueCommands |= Command.QUEUE_PREV;
   }
   if (state.repeatMode) {
     mpdRepeatMode = state.repeatMode;
@@ -131,9 +194,19 @@ function applyMpdState(state) {
       playerManager.pause();
     }
   }
-  playerManager.setSupportedMediaCommands(commands, false);
+  updateSupportedCommands();
   // include the media / queue data: the player UI takes the shuffle and repeat state from there
   playerManager.broadcastStatus(true);
+}
+
+// Errors are forwarded to the sender, which writes them into its log
+function reportError(text) {
+  castDebugLogger.error(LOG_RECEIVER_TAG, text);
+  try {
+    context.sendCustomMessage(MPDCAST_NAMESPACE, undefined, {type: 'ERROR', message: text});
+  } catch (error) {
+    // eg the context is not started yet
+  }
 }
 
 function forwardCommand(command, parameters = {}) {
@@ -219,7 +292,7 @@ context.addCustomMessageListener(MPDCAST_NAMESPACE, (event) => {
       confirmSelection(event.data.selectionId);
     }
   } catch (error) {
-    castDebugLogger.error(LOG_RECEIVER_TAG, `Failed to apply ${event.data.type}: ${error}`);
+    reportError(`Failed to apply ${event.data.type}: ${error}`);
   }
 });
 
@@ -235,7 +308,10 @@ function createStreamLoad(loadRequestData, entity) {
   media.contentId   = streamMedia.contentId;
   media.contentUrl  = streamMedia.contentUrl;
   media.contentType = streamMedia.contentType;
-  media.streamType  = streamMedia.streamType;
+  // the sender loads radio stations as live stream and songs as buffered (seekable) stream
+  media.streamType  = entry ? (entry.isRadio ? cast.framework.messages.StreamType.LIVE
+                                             : cast.framework.messages.StreamType.BUFFERED)
+                            : streamMedia.streamType;
   media.metadata    = metadata;
   loadRequestData.media    = media;
   loadRequestData.autoplay = true;
@@ -251,6 +327,9 @@ playerManager.setMessageInterceptor(
     // Loading only afterwards avoids playing the end of the previous song from the stream buffer.
     // All other loads (the MPD stream, sent by the mpdcast sender) are processed as usual.
     const media = loadRequestData.media || {};
+    // the loaded stream starts without progress, the sender provides it with the next metadata update
+    currentSection = null;
+    updateSupportedCommands();
     const entity = [media.entity, loadRequestData.entity, media.contentId]
       .find((value) => typeof value === 'string' && value.startsWith(MPDCAST_ENTITY_PREFIX));
     if (!entity) {
@@ -285,6 +364,19 @@ playerManager.setMessageInterceptor(
       forwardCommand('repeat', {repeatMode: requestData.repeatMode});
       forwarded = true;
     }
+    if (!forwarded && Array.isArray(requestData.items)) {
+      // Metadata update of the sender: CAF applies the media of the updated item, see applyProgress
+      const currentItem = playerManager.getQueueManager().getCurrentItem();
+      requestData.items.forEach((item) => {
+        if (item.media && currentItem && item.itemId == currentItem.itemId) {
+          try {
+            applyProgress(item.media, item.customData);
+          } catch (error) {
+            reportError(`Failed to apply progress: ${error}`);
+          }
+        }
+      });
+    }
     return forwarded ? null : requestData;
 });
 
@@ -300,6 +392,43 @@ playerManager.setMessageInterceptor(
     // Do not resume the outdated stream buffer.
     // The sender resumes MPD and reloads the stream.
     forwardCommand('play');
+    return null;
+});
+
+// time to wait for further seek requests before forwarding the last one
+const SEEK_DEBOUNCE_MS = 400;
+let seekTimer = null;
+// Senders (eg Google Home app) repeat a seek request as long as it is not answered.
+// Ignore repetitions of the last forwarded seek target within this time.
+const SEEK_REPEAT_MS = 10000;
+let lastSeek = {position: null, time: 0};
+
+playerManager.setMessageInterceptor(
+  cast.framework.messages.MessageType.SEEK, (requestData) => {
+    // The stream is not seekable: let MPD seek within the current song, the sender reloads the stream.
+    // Seek targets are positions within the song, as reported by the media status (see sectionRelativeStatus).
+    if (!isSeekableSong()) {
+      return null;
+    }
+    let position;
+    if (typeof requestData.currentTime === 'number') {
+      position = requestData.currentTime;
+    } else if (typeof requestData.relativeTime === 'number') {
+      position = playerManager.getCurrentTimeSec() - currentSection.start + requestData.relativeTime;
+    } else {
+      return null;
+    }
+    position = Math.max(0, Math.min(position, currentSection.duration - 1));
+    if (position === lastSeek.position && Date.now() - lastSeek.time < SEEK_REPEAT_MS) {
+      return null;
+    }
+    // Dragging or repeated tapping creates several seek requests in a row. Each seek reloads the stream,
+    // so only forward the last one.
+    clearTimeout(seekTimer);
+    seekTimer = setTimeout(() => {
+      lastSeek = {position: position, time: Date.now()};
+      forwardCommand('seek', {position: position});
+    }, SEEK_DEBOUNCE_MS);
     return null;
 });
 
@@ -325,7 +454,7 @@ try {
   controls.assignButton(Slot.SLOT_SECONDARY_2, Button.REPEAT);
 } catch (error) {
   // never prevent the receiver from starting because of the UI customization
-  castDebugLogger.error(LOG_RECEIVER_TAG, `Failed to assign UI buttons: ${error}`);
+  reportError(`Failed to assign UI buttons: ${error}`);
 }
 
 playerManager.setMessageInterceptor(
@@ -341,9 +470,39 @@ playerManager.setMessageInterceptor(
       status.queueData.repeatMode = mpdRepeatMode;
       status.queueData.shuffle    = mpdShuffle;
     }
-    return status;
+    return sectionRelativeStatus(status);
 });
 
+/*
+ * The UIs (touch UI and senders like the Google Home app or the Android media notification) show
+ * the player time and the media duration of the media status. Senders ignore the section metadata.
+ * So for songs and shows, report the position within the song / show and its duration instead of
+ * the time within the endless stream. Shows (live stream) are reported as buffered stream:
+ * the Google Home app ignores the time and duration of live streams.
+ */
+function sectionRelativeStatus(status) {
+  if (!currentSection) {
+    return status;
+  }
+  if (typeof status.currentTime === 'number') {
+    status.currentTime = Math.max(0, status.currentTime - currentSection.start);
+  }
+  if (status.media) {
+    // copy, to keep the media information of the player unchanged
+    const media = Object.assign({}, status.media, {duration: currentSection.duration});
+    if (!currentSection.seekable) {
+      media.streamType = cast.framework.messages.StreamType.BUFFERED;
+    }
+    if (media.metadata) {
+      // the reported time is already relative to the song / show
+      media.metadata = Object.assign({}, media.metadata);
+      delete media.metadata.sectionStartTimeInMedia;
+      delete media.metadata.sectionDuration;
+    }
+    status.media = media;
+  }
+  return status;
+}
 
 /*
  * Configure the CastReceiverOptions.

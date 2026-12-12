@@ -73,14 +73,17 @@ class LocalMediaPlayerController(MediaController):
     metadata[MusicTrackMediaMetadata.IMAGES] = images
     return metadata
 
-  def set_music_track_media_metadata(self, title:     str | None = None, 
+  def set_music_track_media_metadata(self, title:     str | None = None,
                                            artist:    str | None = None,
-                                           image_url: str | None = None) -> None:
+                                           image_url: str | None = None,
+                                           custom_data: dict[str, Any] | None = None) -> None:
     metadata = self.build_music_track_media_metadata(title, artist, image_url)
     mediainfo = MediaInfo(self.status.content_id, self.status.content_type)
     mediainfo[MediaInfo.METADATA] = metadata
     queueitem = QueueItem(mediainfo)
     queueitem[QueueItem.ITEMID] = self.current_item_id
+    # evaluated by the mpdcast receiver app (src/cast_receiver/js/receiver.js)
+    queueitem[QueueItem.CUSTOMDATA] = custom_data
     queue_update_items_request = QueueUpdateItemsRequest([queueitem])
     
     if len(inspect.getfullargspec(self._send_command).args) == 2:

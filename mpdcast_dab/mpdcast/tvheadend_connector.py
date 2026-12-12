@@ -52,10 +52,11 @@ class TvheadendChannel():
     self.song_url:      yarl.URL           = yarl.URL(song_urlstring)
     self._initialized:  bool               = False
     self._channel_data: ChannelData | None = None
+    self._show_start:   int | None         = None
     self._show_end:     int | None         = None
 
   async def initialize(self) -> bool:
-    logger.info('initializing tvheadend server')
+    logger.debug('initializing tvheadend server')
     self._initialized = True
     channel_path_items = self.song_url.path_qs.split('/')
 
@@ -110,7 +111,8 @@ class TvheadendChannel():
         cast_data.title = show_details['title']
       if 'subtitle' in show_details:
         cast_data.artist = show_details['subtitle']
-      self._show_end = int(show_details['stop'])
+      self._show_start = int(show_details['start'])
+      self._show_end   = int(show_details['stop'])
     else:
       # No EPG data. Show only channel name
       cast_data.title = self.name()
@@ -120,6 +122,12 @@ class TvheadendChannel():
     if not self._show_end:
       return None
     return int(self._show_end - time.time())
+
+  def get_show_progress(self) -> tuple[float, float] | None:
+    """Elapsed time and duration of the current show in seconds, None without EPG data."""
+    if not (self._show_start and self._show_end and self._show_end > self._show_start):
+      return None
+    return (time.time() - self._show_start, float(self._show_end - self._show_start))
 
   def name(self) -> str:
     assert self._channel_data

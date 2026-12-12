@@ -55,7 +55,11 @@ def get_first_ipv4_address() -> str | None:
 def update_logger_config(verbose: bool) -> None:
   internal_log_level = logging.INFO    if verbose else logging.WARNING
   external_log_level = logging.WARNING if verbose else logging.ERROR
-  logging.basicConfig(format='%(name)s - %(levelname)s: %(message)s',
+  # when running in a terminal, add timestamps (the systemd journal adds them itself)
+  log_format = '%(name)s - %(levelname)s: %(message)s'
+  if sys.stdout.isatty():
+    log_format = '%(asctime)s ' + log_format
+  logging.basicConfig(format=log_format,
                       encoding='utf-8', level=internal_log_level,
                       stream=sys.stdout, force=True)
   logging.getLogger('aiohttp').setLevel(external_log_level)
