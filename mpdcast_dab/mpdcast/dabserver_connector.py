@@ -26,7 +26,7 @@ import aiohttp
 import yarl
 
 if typing.TYPE_CHECKING:
-  from .mpd_caster import CastData
+  from .cast_data import CastData
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,7 @@ class DabserverStation():
     self.station_name: str
 
   async def initialize(self) -> bool:
-    logger.info('initializing dab server')
-    self._initialized = True
+    logger.debug('initializing dab server')
     stream = self._parse_stream_path()
 
     if stream:
@@ -64,20 +63,20 @@ class DabserverStation():
 
       try:
         async with aiohttp.ClientSession() as session:
-          async with session.get(label_url, timeout=300) as label_response:
+          async with session.get(label_url, timeout=aiohttp.ClientTimeout(total=300)) as label_response:
             # the dab server is reachable, but has no label (yet) for this station
             if label_response.status != 200:
               self.label = ''
             else:
               self.label = await label_response.text()
-            logger.info('return true')
+            self._initialized = True
             return True
 
-      except (aiohttp.client_exceptions.ServerDisconnectedError, TimeoutError):
-        logger.info('return false, exception')
+      except (aiohttp.ClientError, TimeoutError) as exc:
+        # no (reachable) DAB server
+        logger.debug('No DAB server at %s: %s', self.song_url.origin(), str(exc) or type(exc).__name__)
         return False
     else:
-      logger.info('return false, no DAB stream URL')
       return False
 
   def _parse_stream_path(self) -> tuple[str, str] | None:

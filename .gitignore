@@ -10,3 +10,6 @@ mpdcast_dab/__pycache__/
 mpdcast_dab/mpdcast/__pycache__/
 mpdcast_dab/dabserver/__pycache__/
 mpdcast_dab/dabserver/welle_io.*.so
+.coverage
+.pytest_cache/
+tests/__pycache__/

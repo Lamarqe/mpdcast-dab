@@ -29,6 +29,13 @@ classifiers = [
 	"Programming Language :: Python"
 ]
 
+[project.optional-dependencies]
+test = [
+  "pytest",
+  "pytest-asyncio",
+  "pytest-cov"
+]
+
 [project.urls]
 Homepage = "https://github.com/Lamarqe/mpdcast-dab"
 Repository = "https://github.com/Lamarqe/mpdcast-dab.git"
@@ -40,3 +47,16 @@ mpdcast_dab = "mpdcast_dab.__main__:main"
 [tool.hatch.build.targets.wheel]
 packages =  ["mpdcast_dab"]
 artifacts = ["mpdcast_dab/dabserver/welle_io.*.so"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.coverage.run]
+branch = true
+source = ["mpdcast_dab.mpdcast"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

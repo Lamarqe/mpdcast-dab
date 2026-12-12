@@ -16,15 +16,16 @@
 
 from __future__ import annotations
 import json
-import time
 import logging
-import aiohttp
-import yarl
+import time
 import typing
 from typing import NotRequired, TYPE_CHECKING
 
+import aiohttp
+import yarl
+
 if TYPE_CHECKING:
-  from .mpd_caster import CastData
+  from .cast_data import CastData
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,8 @@ class TvheadendChannel():
 
       # Make sure the channel id is really equal (dont use "QVC ZWEI" instead of "QVC")
       for entry in channel_json['entries']:
-        if entry[filter_field] == channel_id:
+        # (TvHeadend reports the channel number as int)
+        if str(entry[filter_field]) == channel_id:
           self._channel_data = entry
           return True
     # channel was not found

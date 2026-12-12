@@ -14,11 +14,12 @@
 
 """Module to load a local cast receiver app via a public redirect service in order to avoid CORS violations."""
 
+import asyncio
 import inspect
 import logging
 from typing import Any
-import requests
 
+import aiohttp
 import yarl
 from pychromecast.controllers.media import MediaController
 
@@ -27,29 +28,39 @@ from .web_sender_types import (Image, MusicTrackMediaMetadata, MediaInfo, QueueI
 logger = logging.getLogger(__name__)
 
 APP_LOCAL = "D29D8DD1"
+# public service, which redirects the cast device to the local receiver app (the receiver URL of APP_LOCAL)
+REDIRECT_SERVICE_URL = 'https://lamarqe.pythonanywhere.com/storeforwardurl'
+REDIRECT_SERVICE_TIMEOUT = 30
 
 class LocalMediaPlayerController(MediaController):
   """Controller to interact with local media player app."""
 
-  def __init__(self, forward_url: yarl.URL, update_initial: bool = True) -> None:
+  def __init__(self, forward_url: yarl.URL) -> None:
     super().__init__()
     self.app_id = APP_LOCAL
     self.supporting_app_id = APP_LOCAL
     self.forward_url = forward_url
     # id of the queue item currently played by the receiver. Each load creates a new queue item.
     self.current_item_id: int = 1
-    if update_initial:
-      self.update_local_receiver_path()
 
-  def update_local_receiver_path(self) -> None:
-    with requests.post(
-      'https://lamarqe.pythonanywhere.com/storeforwardurl',
-      data={'localForwardURL': self.forward_url},
-      headers={"Content-Type": "application/x-www-form-urlencoded"},
-      timeout=30.0
-    ) as sid_response:
-      logger.info(sid_response.text)
-
+  async def update_local_receiver_path(self) -> bool:
+    """
+    Registers the URL of the local receiver app at the redirect service (for the public IP of this network).
+    On failure, the cast device may still use the URL registered before.
+    """
+    try:
+      async with aiohttp.ClientSession() as session:
+        async with session.post(REDIRECT_SERVICE_URL, data={'localForwardURL': str(self.forward_url)},
+                                timeout=aiohttp.ClientTimeout(total=REDIRECT_SERVICE_TIMEOUT)) as response:
+          text = await response.text()
+          if response.status != 200:
+            logger.warning('Redirect service failed: %s %s', response.status, text)
+            return False
+          logger.info(text)
+          return True
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+      logger.warning('Redirect service not reachable: %s', str(exc) or type(exc).__name__)
+      return False
 
   def receive_message(self, message: Any, data: dict) -> bool:
     # pychromecast does not provide the current queue item id, so extract it here.
@@ -85,8 +96,10 @@ class LocalMediaPlayerController(MediaController):
     # evaluated by the mpdcast receiver app (src/cast_receiver/js/receiver.js)
     queueitem[QueueItem.CUSTOMDATA] = custom_data
     queue_update_items_request = QueueUpdateItemsRequest([queueitem])
-    
-    if len(inspect.getfullargspec(self._send_command).args) == 2:
-      self._send_command(queue_update_items_request)
+
+    # pychromecast < 14 (Ubuntu 24.04): _send_command(command), later: _send_command(command, callback_function)
+    send_command: Any = self._send_command
+    if len(inspect.getfullargspec(send_command).args) == 2:
+      send_command(queue_update_items_request)  # pylint: disable=no-value-for-parameter
     else:
-      self._send_command(queue_update_items_request, None)
+      send_command(queue_update_items_request, None)
