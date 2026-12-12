@@ -143,7 +143,7 @@ playerManager.addEventListener(
  *   sender -> receiver: {type: 'STATE', hasNext: bool, hasPrevious: bool, paused: bool,
  *                        shuffle: bool, repeatMode: <RepeatMode>}
  *   sender -> receiver: {type: 'BROWSE', title: string,
- *                        items: [{entity, title, subtitle, image, isRadio}]}
+ *                        items: [{entity, title, subtitle, image, isRadio, isCurrent, duration}]}
  *   sender -> receiver: {type: 'SELECTED', selectionId: number}
  * Errors of the receiver are reported to the sender as well (see reportError):
  *   receiver -> sender: {type: 'ERROR', message: string}
@@ -263,10 +263,17 @@ function applyBrowseContent(browse) {
     const item = new cast.framework.ui.BrowseItem();
     item.entity    = entry.entity;
     item.title     = entry.title;
-    item.subtitle  = entry.subtitle;
+    // CAF has no marker for the current entry
+    item.subtitle  = entry.isCurrent ? ['\u25B6', entry.subtitle].filter(Boolean).join(' ') : entry.subtitle;
     item.image     = new cast.framework.messages.Image(entry.image);
     item.imageType = entry.isRadio ? cast.framework.ui.BrowseImageType.RADIO_STATION
                                    : cast.framework.ui.BrowseImageType.MUSIC_TRACK;
+    if (entry.isRadio) {
+      item.mediaBadge = cast.framework.ui.BrowseMediaBadge.LIVE;
+    } else if (entry.duration > 0) {
+      // shown on the image
+      item.duration = Math.round(entry.duration);
+    }
     return item;
   });
   let content = null;

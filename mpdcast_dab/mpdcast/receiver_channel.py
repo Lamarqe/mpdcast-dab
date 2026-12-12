@@ -76,11 +76,15 @@ class ReceiverState:
 
 @dataclasses.dataclass(frozen=True)
 class BrowseItem:
-  entity:    str
-  title:     str
-  subtitle:  str
-  image_url: str
-  is_radio:  bool = False
+  entity:     str
+  title:      str
+  subtitle:   str
+  image_url:  str
+  is_radio:   bool = False
+  # the entry currently played by MPD
+  is_current: bool = False
+  # song duration in seconds, None if unknown (eg radio)
+  duration:   float | None = None
 
 
 class ReceiverChannel(BaseController):
@@ -159,5 +163,7 @@ class ReceiverChannel(BaseController):
                                           'title':    item.title,
                                           'subtitle': item.subtitle,
                                           'image':    item.image_url,
-                                          'isRadio':  item.is_radio} for item in items]})
+                                          'isRadio':  item.is_radio,
+                                          'isCurrent': item.is_current,
+                                          'duration': item.duration} for item in items]})
     return True

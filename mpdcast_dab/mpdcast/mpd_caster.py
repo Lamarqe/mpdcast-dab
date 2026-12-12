@@ -18,6 +18,7 @@ import asyncio
 import pathlib
 import re
 import time
+import urllib.parse
 import logging
 import dataclasses
 from typing import List, Any, Coroutine
@@ -60,8 +61,10 @@ CAST_LOAD_TIMEOUT = 30
 STREAM_START_TIMEOUT = 30
 # time to wait before reconnecting to MPD after a failed connection attempt
 MPD_RETRY_DELAY = 10
-# maximum number of MPD queue entries selectable on touch displays
-BROWSE_MAX_ITEMS = 50
+# maximum number of MPD queue entries selectable on touch displays (CAF shows at most 30)
+BROWSE_MAX_ITEMS = 30
+# number of entries before the current one, shown on touch displays (the rest follows the current one)
+BROWSE_ITEMS_BEFORE = 5
 # deviation (in seconds) of the MPD song position from the expected one, which is considered as a seek
 SEEK_DETECTION_TOLERANCE = 3
 # cast stream types: radio streams are live, songs are seekable (via MPD).
@@ -217,7 +220,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     # metadata last sent to the cast receiver, used when reloading the stream
     self._sent_cast_data: CastData | None = None
     # MPD queue version last sent to the cast receiver as browse content
-    self._sent_browse_version: str | None = None
+    self._sent_browse_key: tuple[Any, Any] | None = None
     # cover image URLs of the browse items by album (see _get_browse_cover), None if there is no cover
     self._browse_covers: dict[tuple[str, str], str | None] = {}
     # station logo URLs of the radio browse items by stream URL (see _get_browse_logo), None if there is no logo
@@ -333,7 +336,7 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         self._cast.controller.update_local_receiver_path()
         # the receiver app gets (re-)started, so it does not know the MPD state yet
         self._sent_receiver_state = None
-        self._sent_browse_version = None
+        self._sent_browse_key = None
 
       args: dict[str, Any] = {}
       args["content_type"] = "audio/mpga"
@@ -868,12 +871,18 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       self._sent_receiver_state = state
 
   async def _update_browse_content(self, mpd_status: dict[str, Any]) -> None:
-    # the queue version changes with every modification of the MPD queue
-    queue_version = mpd_status.get('playlist')
-    if queue_version == self._sent_browse_version or not self._cast.channel:
+    """
+    Sends the selectable MPD queue entries to the cast receiver: a window around the current entry.
+    Updated whenever the queue (its version changes with every modification) or the current entry changes.
+    """
+    current_pos  = mpd_status.get('song')
+    browse_key   = (mpd_status.get('playlist'), current_pos)
+    if browse_key == self._sent_browse_key or not self._cast.channel:
       return
+    start = self._get_browse_start(int(current_pos) if current_pos is not None else None,
+                                   int(mpd_status.get('playlistlength', 0)))
     try:
-      queue = await self._mpd.client.playlistinfo(f'0:{BROWSE_MAX_ITEMS}')
+      queue = await self._mpd.client.playlistinfo(f'{start}:{start + BROWSE_MAX_ITEMS}')
     except mpd.base.CommandError as exc:
       logger.warning('Failed to read the MPD queue: %s', str(exc))
       return
@@ -885,10 +894,19 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         image_url = await self._get_browse_logo(song_file) or radio_image
       else:
         image_url = await self._get_browse_cover(song)
-      items.append(self._create_browse_item(song, image_url))
+      items.append(self._create_browse_item(song, image_url, is_current = song.get('pos') == current_pos))
     if self._cast.channel.send_browse_content('MPD', items):
-      logger.info('Browse content: %d entries of the MPD queue', len(items))
-      self._sent_browse_version = queue_version
+      logger.info('Browse content: %d entries of the MPD queue, starting at position %d', len(items), start)
+      self._sent_browse_key = browse_key
+
+  @staticmethod
+  def _get_browse_start(current_pos: int | None, queue_length: int) -> int:
+    """First queue position of the browse window: some entries before the current one, the rest after it."""
+    if current_pos is None:
+      return 0
+    start = max(0, current_pos - BROWSE_ITEMS_BEFORE)
+    # near the end of the queue, show more entries before the current one instead
+    return max(0, min(start, queue_length - BROWSE_MAX_ITEMS))
 
   async def _get_browse_cover(self, song: dict[str, Any]) -> str:
     """
@@ -935,19 +953,31 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     return self._browse_logos[song_file]
 
   @staticmethod
-  def _create_browse_item(song: dict[str, Any], image_url: str) -> BrowseItem:
+  def _create_browse_item(song: dict[str, Any], image_url: str, is_current: bool = False) -> BrowseItem:
     song_file = song.get('file', '')
     is_radio  = song_file.startswith('http')
-    title     = song.get('title') or song.get('name') or song_file.rsplit('/', 1)[-1]
+    # without tags (eg radio streams not played yet), use the last part of the file name / URL (URL encoded)
+    file_name = song_file.rsplit('/', 1)[-1]
+    title     = song.get('title') or song.get('name') or (urllib.parse.unquote(file_name) if is_radio else file_name)
     if is_radio:
       subtitle = song.get('name', '') if song.get('name') != title else ''
     else:
       subtitle = ' - '.join(part for part in (song.get('artist'), song.get('album')) if part)
-    return BrowseItem(entity    = rc.ENTITY_QUEUE_PREFIX + str(song.get('id')),
-                      title     = title,
-                      subtitle  = subtitle,
-                      image_url = image_url,
-                      is_radio  = is_radio)
+    return BrowseItem(entity     = rc.ENTITY_QUEUE_PREFIX + str(song.get('id')),
+                      title      = title,
+                      subtitle   = subtitle,
+                      image_url  = image_url,
+                      is_radio   = is_radio,
+                      is_current = is_current,
+                      duration   = None if is_radio else MpdCaster._get_song_duration(song))
+
+  @staticmethod
+  def _get_song_duration(song: dict[str, Any]) -> float | None:
+    try:
+      duration = float(song['duration'])
+    except (KeyError, ValueError):
+      return None
+    return duration if duration > 0 else None
 
   def get_routes(self, prefix: str) -> List[web.AbstractRouteDef]:
     self._picons_dir = pathlib.Path(prefix) / PICONS_DIR
