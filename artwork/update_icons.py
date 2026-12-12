@@ -1,7 +1,7 @@
 """
 Updates all files derived from the app icon (artwork/app_icon.svg) and the splash image (artwork/splash.svg):
   artwork/cast_sdk_console_logo.jpg  512 px, for the Google Cast SDK Developer Console (full square tile)
-  src/cast_receiver/res/logo.png     128 px, logo of the cast receiver (see css/receiver.css)
+  src/cast_receiver/res/logo.png     128 px, logo of the cast receiver (see css/receiver.css, full square tile)
   src/webui/favicon.ico              16-64 px, favicon of the DAB web UI
   src/cast_receiver/res/splash.png   1280x720 px, splash image of the cast receiver (see css/receiver.css)
 
@@ -49,7 +49,9 @@ def main() -> None:
   render(CONSOLE_SIZE, square=True).convert('RGB').save(CONSOLE_FILE, quality=95)
   print(f'{CONSOLE_FILE.relative_to(PROJECT_DIR)}: {CONSOLE_SIZE} px')
 
-  render(LOGO_SIZE).save(LOGO_FILE, optimize=True)
+  # Full square without transparency: the receiver page also uses it as favicon, which the touch UI of
+  # the cast device shows next to the title of the browse content. Transparent areas appear white there.
+  render(LOGO_SIZE, square=True).save(LOGO_FILE, optimize=True)
   print(f'{LOGO_FILE.relative_to(PROJECT_DIR)}: {LOGO_SIZE} px')
 
   # the icon file takes the largest image and scales it to the other sizes,
