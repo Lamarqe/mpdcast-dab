@@ -57,6 +57,8 @@ PICONS_DIR    = 'picons'
 CAST_DISCONNECT_TIMEOUT = 15
 # maximum time to wait for the cast device to load the stream
 CAST_LOAD_TIMEOUT = 30
+# maximum time to wait for the status of the cast device, before reconnecting
+CAST_READY_TIMEOUT = 10
 # maximum time to wait for the MPD http stream to deliver data before loading it on the cast device
 STREAM_START_TIMEOUT = 30
 # time to wait before reconnecting to MPD after a failed connection attempt
@@ -281,13 +283,15 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       if cast_device:
         logger.info('Found cast device "%s" at %s', self._mpd.config.device_name, cast_device.host)
         loop = asyncio.get_running_loop()
-        self._cast.chromecast = await loop.run_in_executor(None,
-                                                           pychromecast.get_chromecast_from_cast_info,
-                                                           cast_device,
-                                                           self._cast.zconf)
-        await loop.run_in_executor(None, self._cast.chromecast.wait)
-        if self._cast.chromecast.app_id != pychromecast.IDLE_APP_ID:
-          self._cast.chromecast.quit_app()
+        chromecast = await loop.run_in_executor(None,
+                                                pychromecast.get_chromecast_from_cast_info,
+                                                cast_device,
+                                                self._cast.zconf)
+        self._cast.chromecast = chromecast
+        # without status, the connection gets re-established when casting (see _cast_device_ready)
+        await loop.run_in_executor(None, chromecast.wait, CAST_READY_TIMEOUT)
+        if chromecast.status_event.is_set() and chromecast.app_id != pychromecast.IDLE_APP_ID:
+          chromecast.quit_app()
           await asyncio.sleep(0.5)
         self._cast.controller = LocalMediaPlayerController(self._cast.receiver_url, False)
         self._cast.channel    = ReceiverChannel(self._on_receiver_command)
@@ -353,7 +357,8 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         args["title"] = "Streaming MPD"
 
       # initiate the cast
-      self._cast.chromecast.wait()
+      if not await self._cast_device_ready():
+        return False
       if self._mpd_host in ('localhost', '127.0.0.1'):
         # the cast device cannot resolve localhost, so use our own IP address
         cast_url = self._cast.receiver_url.origin().with_port(self._mpd.config.streaming_port)
@@ -374,6 +379,26 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
       self._cast_active = True
       self._stream.type = stream_type
       return True
+
+  async def _cast_device_ready(self) -> bool:
+    """
+    Waits until the cast device reported its status (pychromecast needs it to communicate).
+    If it does not within CAST_READY_TIMEOUT, the connection is considered as lost and gets
+    re-established. A running MPD playback is then cast again.
+    """
+    chromecast = self._cast.chromecast
+    if not chromecast:
+      return False
+    if not chromecast.status_event.is_set():
+      # chromecast.wait blocks, so do not block the event loop
+      await asyncio.get_running_loop().run_in_executor(None, chromecast.wait, CAST_READY_TIMEOUT)
+    if chromecast.status_event.is_set():
+      return True
+    logger.warning('No status from the cast device within %d seconds. Reconnecting.', CAST_READY_TIMEOUT)
+    # not a loss of the cast device (eg after nightly reboot): continue a running playback after reconnecting
+    self._mpd_playing_when_cast_lost = False
+    self._cast_lost_event.set()
+    return False
 
   async def _get_load_cast_data(self, song_info: dict[str, Any] | None) -> CastData | None:
     """Basic song details for the initial load of the stream: title, artist and cover / station logo."""
@@ -430,9 +455,10 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
     self._stream.sent_position = None
     self._stream.type          = None
     self._stop_update_tasks()
-    if self._cast.chromecast and self._cast.chromecast.status.app_id == APP_LOCAL:
-      self._cast.chromecast.wait()
-      self._cast.chromecast.quit_app()
+    chromecast = self._cast.chromecast
+    # (only if the cast device reported its status, otherwise the app state is unknown)
+    if chromecast and chromecast.status_event.is_set() and chromecast.status.app_id == APP_LOCAL:
+      chromecast.quit_app()
 
   async def _handle_mpd_new_song_delayed(self, song_info: dict[str, Any], delay: int) -> None:
     await asyncio.sleep(delay)
@@ -505,11 +531,11 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
         logger.exception('Received exception from MPD')
         logger.exception(str(exc))
 
-    self._send_cast_data(cast_data, song_info)
+    if await self._cast_device_ready():
+      self._send_cast_data(cast_data, song_info)
 
   def _send_cast_data(self, cast_data: CastData, song_info: dict[str, Any]) -> None:
     if self._cast.chromecast:
-      self._cast.chromecast.wait()
       logger.info('update details: title: %s artist: %s image_url: %s progress: %s',
                   cast_data.title, cast_data.artist, cast_data.image_url, cast_data.progress)
       if self._cast.controller:
@@ -603,7 +629,9 @@ class MpdCaster(pychromecast.controllers.receiver.CastStatusListener,
   async def _handle_cast_lost(self) -> None:
     logger.warning('Connection to cast device lost')
     self._cast_lost_event.clear()
-    self._mpd_playing_when_cast_lost = self._mpd_is_playing
+    if self._mpd_playing_when_cast_lost is None:
+      # (already set by _cast_device_ready if the playback shall continue)
+      self._mpd_playing_when_cast_lost = self._mpd_is_playing
     # Disable internal update events
     self._stop_update_tasks()
     chromecast = self._cast.chromecast
