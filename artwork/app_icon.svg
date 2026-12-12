@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- mpdcast app icon: a house, inside a music note sending radio waves (in the style of the cast symbol).
+       Derived files (update_icons.py): cast_sdk_console_logo.jpg (Cast SDK Developer Console), src/cast_receiver/res/logo.png (128 px),
+       src/webui/favicon.ico (16-64 px) -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#182c60"/>
+      <stop offset="1" stop-color="#10808c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- background tile -->
+  <rect width="512" height="512" rx="110" fill="url(#tile)"/>
+
+  <!-- house: roof (margin 52), body with overhang 38 and rounded bottom corners -->
+  <path fill="#ffffff" d="M52,226 L256,60 L460,226 Z M90,224 H422 V440 A20,20 0 0 1 402,460 H110 A20,20 0 0 1 90,440 Z"/>
+
+  <!-- note and waves: as a group centered horizontally, the note centered vertically in the body of the house -->
+  <g transform="translate(116.83 249.43)">
+    <!-- note: beam, stems, heads -->
+    <polygon points="51.30,28.50 171.00,0.00 171.00,36.10 51.30,64.60" fill="#145c78"/>
+    <rect x="51.30" y="38.00" width="15.20" height="118.75" fill="#145c78"/>
+    <rect x="155.80" y="9.50" width="15.20" height="118.75" fill="#145c78"/>
+    <ellipse cx="38.00" cy="161.50" rx="34.20" ry="25.65" fill="#145c78"/>
+    <ellipse cx="142.50" cy="133.00" rx="34.20" ry="25.65" fill="#145c78"/>
+    <!-- waves: origin at the end of the beam (159.6, 20.9), stroke = gap = 20.9, disc radius = 1.5 strokes -->
+    <path d="M159.60,20.90 V-10.45 A31.35,31.35 0 0 1 190.95,20.90 Z" fill="#ffbe3c"/>
+    <path d="M159.60,-41.80 A62.70,62.70 0 0 1 222.30,20.90" fill="none" stroke="#ffbe3c" stroke-width="20.90" stroke-linecap="butt"/>
+    <path d="M159.60,-83.60 A104.50,104.50 0 0 1 264.10,20.90" fill="none" stroke="#ffbe3c" stroke-width="20.90" stroke-linecap="butt"/>
+  </g>
+</svg>

@@ -3,7 +3,7 @@ Cast receiver app intended for playing local media.
 */
 
 body {
-  --playback-logo-image: url('res/favicon.ico');
+  --playback-logo-image: url('res/logo.png');
 }
 
 cast-media-player {

@@ -60,6 +60,7 @@ class DabServer():
 
   def get_routes(self, prefix: str) -> typing.List[web.AbstractRouteDef]:
     return [web.get(r'', self.webui(prefix)),
+            web.get('/favicon.ico', self.webui_favicon(prefix)),
             web.get('/DAB.m3u8', self.get_scanner_playlist),
             web.get('/get_scanner_details', self.get_scanner_details),
             web.post('/start_scan', self.start_scan),
@@ -293,3 +294,8 @@ class DabServer():
     async def get_webui(request: web.Request) -> web.FileResponse:
       return web.FileResponse(prefix + '/webui/index.htm')
     return get_webui
+
+  def webui_favicon(self, prefix: str) -> typing.Callable:
+    async def get_webui_favicon(request: web.Request) -> web.FileResponse:
+      return web.FileResponse(prefix + '/webui/favicon.ico')
+    return get_webui_favicon
