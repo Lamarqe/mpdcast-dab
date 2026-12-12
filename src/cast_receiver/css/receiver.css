@@ -8,6 +8,6 @@ body {
 
 cast-media-player {
   --progress-color: rgb(0, 168, 255);
-  --splash-image: url('res/ha_wallpaper.png');
+  --splash-image: url('res/splash.png');
   --splash-size: cover;
 }

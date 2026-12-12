@@ -1,8 +1,11 @@
 """
-Updates all files derived from the app icon (artwork/app_icon.svg):
+Updates all files derived from the app icon (artwork/app_icon.svg) and the splash image (artwork/splash.svg):
   artwork/cast_sdk_console_logo.jpg  512 px, for the Google Cast SDK Developer Console (full square tile)
   src/cast_receiver/res/logo.png     128 px, logo of the cast receiver (see css/receiver.css)
   src/webui/favicon.ico              16-64 px, favicon of the DAB web UI
+  src/cast_receiver/res/splash.png   1280x720 px, splash image of the cast receiver (see css/receiver.css)
+
+The title of the splash image uses the font Ubuntu Sans (fallback DejaVu Sans), it has to be installed.
 
 Requires resvg-py and Pillow:  pip install resvg-py pillow
 usage: python3 update_icons.py
@@ -25,6 +28,8 @@ LOGO_FILE    = PROJECT_DIR / 'src/cast_receiver/res/logo.png'
 LOGO_SIZE    = 128
 ICO_FILE  = PROJECT_DIR / 'src/webui/favicon.ico'
 ICO_SIZES = (16, 32, 48, 64)
+SPLASH_SVG_FILE = ARTWORK_DIR / 'splash.svg'
+SPLASH_FILE     = PROJECT_DIR / 'src/cast_receiver/res/splash.png'
 
 
 def render(size: int, square: bool = False) -> Image.Image:
@@ -51,6 +56,11 @@ def main() -> None:
   # so render the largest size directly
   render(max(ICO_SIZES)).save(ICO_FILE, sizes=[(size, size) for size in ICO_SIZES])
   print(f'{ICO_FILE.relative_to(PROJECT_DIR)}: {", ".join(str(size) for size in ICO_SIZES)} px')
+
+  # in the size of the SVG
+  splash = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_path=str(SPLASH_SVG_FILE)))))
+  splash.convert('RGB').save(SPLASH_FILE, optimize=True)
+  print(f'{SPLASH_FILE.relative_to(PROJECT_DIR)}: {splash.width}x{splash.height} px')
 
 
 if __name__ == '__main__':

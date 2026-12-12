@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <!-- mpdcast splash image of the cast receiver (shown while idle / loading), in the style of app_icon.svg.
+       Derived file (update_icons.py): src/cast_receiver/res/splash.png -->
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#182c60"/>
+      <stop offset="1" stop-color="#10808c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- background -->
+  <rect width="1280" height="720" fill="url(#background)"/>
+
+  <!-- the icon motif (house with note and waves, coordinates of app_icon.svg), large on the left -->
+  <g transform="translate(-50.16 7.15) scale(1.4725)" opacity="0.16">
+    <!-- house as outline -->
+    <path d="M90,460 V226 H52 L256,60 L460,226 H422 V460 Z" fill="none" stroke="#ffffff" stroke-width="14"
+          stroke-linejoin="round"/>
+    <g transform="translate(116.83 249.43)" fill="#ffffff">
+      <polygon points="51.30,28.50 171.00,0.00 171.00,36.10 51.30,64.60"/>
+      <rect x="51.30" y="38.00" width="15.20" height="118.75"/>
+      <rect x="155.80" y="9.50" width="15.20" height="118.75"/>
+      <ellipse cx="38.00" cy="161.50" rx="34.20" ry="25.65"/>
+      <ellipse cx="142.50" cy="133.00" rx="34.20" ry="25.65"/>
+    </g>
+  </g>
+  <!-- waves, as accent -->
+  <g transform="translate(-50.16 7.15) scale(1.4725)" opacity="0.8">
+    <g transform="translate(116.83 249.43)">
+      <path d="M159.60,20.90 V-10.45 A31.35,31.35 0 0 1 190.95,20.90 Z" fill="#ffbe3c"/>
+      <path d="M159.60,-41.80 A62.70,62.70 0 0 1 222.30,20.90" fill="none" stroke="#ffbe3c" stroke-width="20.90"/>
+      <path d="M159.60,-83.60 A104.50,104.50 0 0 1 264.10,20.90" fill="none" stroke="#ffbe3c" stroke-width="20.90"/>
+    </g>
+  </g>
+
+  <!-- title -->
+  <text x="1210" y="150" text-anchor="end" font-family="Ubuntu Sans, DejaVu Sans, sans-serif" font-weight="300"
+        font-size="104" fill="#ffffff">MpdCast DAB</text>
+</svg>
