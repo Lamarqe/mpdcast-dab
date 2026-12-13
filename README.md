@@ -14,14 +14,76 @@ MpdCast DAB is based on the DAB+ implementation of welle.io (https://github.com/
 Table of contents
 ====
 
+  * [Usage](#usage)
+    * [MPD Cast](#mpd-cast)
+    * [DAB+ Server](#dab-server)
   * [Installation](#installation)
   * [Configuration](#configuration)
-  * [Usage](#usage)
-    * [Command-line parameters](#command-line-parameters) 
-    * [DAB+ Server](#dab-server)
-    * [MPD Cast](#mpd-cast)
+  * [Command-line parameters](#command-line-parameters)
   * [Supported Hardware](#supported-hardware)
   * [Building](#building)
+
+Usage
+=====
+### MPD Cast
+When MPD starts playback, MpdCast DAB casts the MPD stream to the cast device configured in mpd.conf (see [Configuration](#configuration)).
+
+The cast device shows:
+* local songs with title, artist and cover
+* TvHeadend channels with the current program and its progress
+* DAB+ stations with station logo, dynamic label and slideshow
+* the MPD queue; on devices with a touch display, an entry can be selected to play it
+
+MPD can be controlled from the cast device and from the cast controls of the phone: play / pause / stop, next / previous, shuffle, repeat and seeking within songs.
+
+https://github.com/user-attachments/assets/aa51e883-9562-4fe4-a707-abf69f602a4f
+
+Cast controls in the Google Home app on Android:
+
+<img src="https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/cast_android.png" alt="Cast controls in the Google Home app" width="300">
+
+### DAB+ Server
+#### Web UI
+The web UI is available on the configured port (eg `http://192.168.2.48:8864`).
+
+![Screenshot](https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/dab_webui.png)
+
+* **Start scan** searches all DAB channels for radio services. The stations are listed during the scan, grouped by ensemble and sorted alphabetically.
+* **Save stations** stores the scan result. It is loaded on the next start, without a new scan.
+* Selecting a station plays it in the browser, together with its dynamic label and slideshow.
+
+#### Playlists
+The button **Playlist** in the top right of the web UI downloads the stations of the scan as .m3u8 playlist (`DAB.m3u8`), for audio players like VLC or MPD:
+
+```
+#EXTINF:-1,gong fm
+http://192.168.2.48:8864/stream/6C/gong%20fm
+#EXTINF:-1,GONG NUERNBERG
+http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG
+#EXTINF:-1,HIT RADIO N1
+http://192.168.2.48:8864/stream/10C/HIT%20RADIO%20N1
+#EXTINF:-1,KLASSIK RADIO
+http://192.168.2.48:8864/stream/5C/KLASSIK%20RADIO
+#EXTINF:-1,LIEBLINGSRADIO
+http://192.168.2.48:8864/stream/10C/LIEBLINGSRADIO
+#EXTINF:-1,max neo
+http://192.168.2.48:8864/stream/10C/max%20neo
+```
+
+Each entry streams a radio service via HTTP: `http://<host>:<port>/stream/<channel>/<station>`.
+Multiple services of the received channel can be streamed simultaneously, each to any number of clients.
+
+The button **Playlist (MPEG-TS)** downloads the playlist with MPEG-TS streams (`DAB.m3u8?format=ts`). It additionally provides the slideshow and the dynamic label in external video players like VLC.
+
+#### MPEG-TS streams with embedded label and pictures
+Appending `.ts` to a stream URL (eg `http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG.ts`) delivers the service as MPEG transport stream:
+  * the original DAB+ audio (HE-AAC, passed through without re-encoding)
+  * the slideshow pictures as video track
+  * the dynamic label as ICY stream title
+
+The streams can be played with VLC (title and picture) and MPD (title).
+
+![MPEG-TS stream in VLC](https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/dab_ts_vlc.png)
 
 Installation
 ========
@@ -53,10 +115,8 @@ audio_output {
 }
 ```
 
-  
-Usage
+Command-line parameters
 =====
-### Command-line parameters
 
 Parameter | Description | Default Value
 ------ | ---------- | ---------- 
@@ -66,71 +126,6 @@ Parameter | Description | Default Value
 --disable-dabserver | Disable DAB server functionality | False
 --disable-mpdcast | Disable MPD Cast functionality | False
 --verbose | Enable verbose output | False
-
-### DAB+ Server
-The DAB+ server streams each radio service via HTTP on the configured port: `http://<host>:<port>/stream/<channel>/<station>`, eg `http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG`.
-Multiple services of the received channel can be streamed simultaneously, each to any number of clients.
-
-#### Playlists
-The stations of a scan are available as .m3u8 playlist (`DAB.m3u8`), for audio players like VLC or MPD:
-
-```
-#EXTINF:-1,gong fm
-http://192.168.2.48:8864/stream/6C/gong%20fm
-#EXTINF:-1,GONG NUERNBERG
-http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG
-#EXTINF:-1,HIT RADIO N1
-http://192.168.2.48:8864/stream/10C/HIT%20RADIO%20N1
-#EXTINF:-1,KLASSIK RADIO
-http://192.168.2.48:8864/stream/5C/KLASSIK%20RADIO
-#EXTINF:-1,LIEBLINGSRADIO
-http://192.168.2.48:8864/stream/10C/LIEBLINGSRADIO
-#EXTINF:-1,max neo
-http://192.168.2.48:8864/stream/10C/max%20neo
-```
-
-The playlist with MPEG-TS streams (`DAB.m3u8?format=ts`) additionally provides the slideshow and the dynamic label in external video players like VLC.
-
-#### MPEG-TS streams with embedded label and pictures
-Appending `.ts` to a stream URL (eg `http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG.ts`) delivers the service as MPEG transport stream:
-  * the original DAB+ audio (HE-AAC, passed through without re-encoding)
-  * the slideshow pictures as video track
-  * the dynamic label as ICY stream title
-
-The streams can be played with VLC (title and picture) and MPD (title).
-
-![MPEG-TS stream in VLC](https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/dab_ts_vlc.png)
-
-#### Web UI
-The web UI is available on the configured port (eg `http://192.168.2.48:8864`).
-
-![Screenshot](https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/dab_webui.png)
-
-* **Start scan** searches all DAB channels for radio services. The stations are listed during the scan, grouped by ensemble and sorted alphabetically.
-* **Save stations** stores the scan result. It is loaded on the next start, without a new scan.
-* Selecting a station plays it in the browser, together with its dynamic label and slideshow.
-* **Playlist** and **Playlist (MPEG-TS)** download the playlists described above.
-
-### MPD Cast
-When MPD starts playback, MpdCast DAB casts the MPD stream to the cast device configured in mpd.conf (see [Configuration](#configuration)).
-
-The cast device shows:
-* local songs with title, artist and cover
-* TvHeadend channels with the current program and its progress
-* DAB+ stations with station logo, dynamic label and slideshow
-* the MPD queue; on devices with a touch display, an entry can be selected to play it
-
-MPD can be controlled from the cast device and from the cast controls of the phone: play / pause / stop, next / previous, shuffle, repeat and seeking within songs.
-
-Video (55 s) on a Nest Hub: MPD songs, seeking, shuffle and repeat, the queue, and a DAB+ station with dynamic label and slideshow:
-
-
-https://github.com/user-attachments/assets/aa51e883-9562-4fe4-a707-abf69f602a4f
-
-
-Cast controls in the Google Home app on Android:
-
-<img src="https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/cast_android.png" alt="Cast controls in the Google Home app" width="300">
 
 Supported Hardware
 ====================
