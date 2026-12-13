@@ -77,6 +77,7 @@ class DabServer():
             web.get('/get_stations', self.get_stations),
             web.post('/start_scan', self.start_scan),
             web.post('/stop_scan', self.stop_scan),
+            web.post('/save_scan', self.save_scan),
             web.get(r'/logo/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_logo),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}.ts', self.get_ts_stream),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_audio),
@@ -97,6 +98,10 @@ class DabServer():
 
   async def stop_scan(self, request: web.Request) -> web.Response:
     resp = self._scanner().stop_scan()
+    return web.Response(body = json.dumps(resp), content_type = 'application/json')
+
+  async def save_scan(self, request: web.Request) -> web.Response:
+    resp = self._scanner().save()
     return web.Response(body = json.dumps(resp), content_type = 'application/json')
 
   async def get_scanner_details(self, request: web.Request) -> web.Response:

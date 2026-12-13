@@ -9,7 +9,7 @@ MpdCast DAB combines two major functionalitities:
     * The included DAB+ streaming server itself
     * Remote control of MPD from the cast device or the cast controls of the phone: next / previous, play / pause / stop, shuffle and repeat
 
-MpdCast DAB uses the DAB+ implementation of welle.io (https://github.com/AlbrechtL/welle.io).
+MpdCast DAB is based on the DAB+ implementation of welle.io (https://github.com/AlbrechtL/welle.io), with a significantly improved reception algorithm for weak channels.
 
 Table of contents
 ====
@@ -67,12 +67,12 @@ Parameter | Description | Default Value
 --verbose | Enable verbose output | False
 
 ### DAB+ Server
-The DAB+ server comes with a simplistic UI, accessible via the configured port.
+The DAB+ server streams each radio service via HTTP on the configured port: `http://<host>:<port>/stream/<channel>/<station>`, eg `http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG`.
+Multiple services of the received channel can be streamed simultaneously, each to any number of clients.
 
-![Screenshot](https://github.com/Lamarqe/mpdcast-dab/raw/main/scanner.jpg)
+#### Playlists
+The stations of a scan are available as .m3u8 playlist (`DAB.m3u8`), for audio players like VLC or MPD:
 
-The scan will generate a .m3u8 playlist looking similar to the example below.
-The playlist can be used with any audio player like VLC or MPD. 
 ```
 #EXTINF:-1,gong fm
 http://192.168.2.48:8864/stream/6C/gong%20fm
@@ -88,16 +88,30 @@ http://192.168.2.48:8864/stream/10C/LIEBLINGSRADIO
 http://192.168.2.48:8864/stream/10C/max%20neo
 ```
 
+The playlist with MPEG-TS streams (`DAB.m3u8?format=ts`) additionally provides the slideshow and the dynamic label in external video players like VLC.
+
 #### MPEG-TS streams with embedded label and pictures
 Appending `.ts` to a stream URL (eg `http://192.168.2.48:8864/stream/10C/GONG%20NUERNBERG.ts`) delivers the service as MPEG transport stream:
   * the original DAB+ audio (HE-AAC, passed through without re-encoding)
   * the slideshow pictures as video track
   * the dynamic label as ICY stream title
 
-The matching playlist is available via the web UI or `DAB.m3u8?format=ts`.
 The streams can be played with VLC (title and picture) and MPD (title).
+
+![MPEG-TS stream in VLC](https://github.com/Lamarqe/mpdcast-dab/raw/main/dab_ts_vlc.png)
+
 DAB+ audio uses a frame length of 960 samples, which the player must support: VLC does (libfaad), MPD requires FFmpeg >= 9.
 This feature requires FFmpeg >= 6 (libavcodec, libavformat, libswscale) at build time.
+
+#### Web UI
+The web UI is available on the configured port (eg `http://192.168.2.48:8864`).
+
+![Screenshot](https://github.com/Lamarqe/mpdcast-dab/raw/main/dab_webui.png)
+
+* **Start scan** searches all DAB channels for radio services. The stations are listed during the scan, grouped by ensemble and sorted alphabetically.
+* **Save stations** stores the scan result. It is loaded on the next start, without a new scan.
+* Selecting a station plays it in the browser, together with its dynamic label and slideshow. During a scan, playback is not possible.
+* **Playlist** and **Playlist (MPEG-TS)** download the playlists described above.
 
 Supported Hardware
 ====================

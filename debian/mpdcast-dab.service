@@ -8,6 +8,8 @@ StandardOutput=inherit
 StandardError=inherit
 Restart=always
 User=root
+# the scan results are stored in /var/lib/mpdcast-dab
+StateDirectory=mpdcast-dab
 
 [Install]
 WantedBy=multi-user.target

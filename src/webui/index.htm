@@ -1,185 +1,147 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MpdCast DAB</title>
 <link rel="icon" href="/favicon.ico">
 <style>
-html * {
-  box-sizing: border-box;
-  color: black;
-  font-size: 16px;
-  font-family: sans-serif;
-}
+  :root {
+    --ink: #1d2733; --muted: #5b6878; --line: #d8dee6; --bg: #f4f6f9; --cc: #0b5cad; --cc-soft: #e6f0fb;
+    --ok: #1a7f37; --ok-soft: #e7f5ec; --bad: #d1242f; --bad-soft: #fdecee;
+    --player: 380px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #fff; font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); }
 
-.row {
-  display: flex;
-}
+  /* page: fixed header (scanner), below the scrolling station list and the fixed player */
+  body { display: flex; flex-direction: column; }
+  header { flex: none; padding: 12px 24px 10px; border-bottom: 3px solid var(--cc); }
+  #content { flex: 1; min-height: 0; display: flex; gap: 24px; padding: 0 24px; }
+  #list { flex: 1; min-width: 0; overflow-y: auto; padding: 4px 4px 24px 0; }
+  #player { flex: none; width: var(--player); padding: 16px 0 24px; overflow-y: auto; }
 
-.column {
-  flex: 0 10em;
-  padding: 10px;
-}
-.column:nth-of-type(3) {
-  flex: 1;
-  padding: 10px;
-}
-.rowfull {
-  display: flex;
-  padding: 10px;
-}
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -0.3px; }
+  h1 span { color: var(--cc); }
+  .sub { margin-top: 4px; font-size: 13.5px; color: var(--muted); min-height: 1.3em; }
+  .kpis { display: flex; gap: 10px; }
+  .kpi { background: var(--bg); border-radius: 8px; padding: 5px 12px; text-align: center; min-width: 96px; }
+  .kpi b { display: block; font-size: 22px; color: var(--cc); line-height: 1.1; }
+  .kpi small { font-size: 11px; color: var(--muted); }
 
-#progressBarHolder {
-  width: 500px;
-  margin-top: 20px;
-}
+  .scanner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+  .btn { font: inherit; font-size: 13px; font-weight: 600; border: 1px solid var(--line); background: #fff; color: var(--ink);
+         border-radius: 14px; padding: 4px 12px; cursor: pointer; transition: box-shadow .15s, background .15s; }
+  .btn:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--cc); }
+  .btn.primary { background: var(--cc); border-color: var(--cc); color: #fff; }
+  .btn:disabled { cursor: default; opacity: .45; }
+  .spacer { flex: 1; }
 
-#progressBar {
-  background-image: linear-gradient(#0099cc, #0099cc);
-  /* background must not get repeated for this to work */
-  background-repeat: no-repeat;
-  /* sets the width of the background to 0% but the height to 100% */
-  background-size: 0% 100%;
-  border: 1px solid #0066cc;
-  border-radius: 5px;
-  overflow: hidden;
-}
+  #progress { position: relative; flex: 1 1 300px; max-width: 520px; height: 24px; border-radius: 12px; background: var(--bg);
+              overflow: hidden; }
+  #progressFill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #cfe1f6; transition: width .4s; }
+  #progressText { position: relative; font-size: 12px; line-height: 24px; padding: 0 12px; color: var(--muted);
+                  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-#progressInformation {
-  color: black;
-  padding: 5px;
-  font-size: 16px;
-  text-align: center;
-  font-family: sans-serif;
-}
+  /* station list, grouped by ensemble */
+  .off { position: sticky; top: 0; z-index: 1; background: #fff; margin: 14px 0 6px; padding: 6px 0 3px;
+         font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--cc);
+         border-bottom: 1px solid var(--line); }
+  .off small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--muted); }
+  .stations { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; }
+  .station { display: flex; align-items: center; gap: 10px; background: #fff; border: 1px solid var(--line); border-left: 5px solid var(--line);
+             border-radius: 6px; padding: 5px 10px 5px 6px; font: inherit; text-align: left; color: var(--ink);
+             cursor: pointer; transition: box-shadow .15s, background .15s; }
+  .station:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--cc); border-left-color: var(--cc); }
+  .station:disabled { cursor: default; opacity: .5; }
+  .station.playing { background: var(--cc-soft); border-left-color: var(--cc); }
+  .station .logo { flex: none; width: 36px; height: 36px; border-radius: 4px; background: var(--bg);
+                   display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .station .logo img { max-width: 100%; max-height: 100%; }
+  .station .logo i { font-style: normal; font-size: 11px; font-weight: 700; color: var(--muted); }
+  .station .name { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .station .state { flex: none; font-size: 11px; color: var(--cc); font-weight: 700; }
+  .empty { margin-top: 24px; padding: 16px; background: var(--bg); border-radius: 8px; font-size: 13.5px; color: var(--muted); }
 
-button {
-  border: 1px solid #0066cc;
-  background-color: #0099cc;
-  color: #000000;
-  padding: 5px 10px;
-}
-button:disabled,
-button[disabled]{
-  border: 1px solid #999999;
-  background-color: #cccccc;
-  color: #666666;
-}
+  /* player */
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .ph { font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+  #slide { aspect-ratio: 4 / 3; border-radius: 6px; background: var(--bg); display: flex; align-items: center; justify-content: center;
+           overflow: hidden; color: var(--muted); font-size: 13px; }
+  #slide img { max-width: 100%; max-height: 100%; }
+  #playerTitle { margin-top: 10px; font-size: 18px; font-weight: 700; }
+  #playerTitle small { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg); border-radius: 3px;
+                       padding: 1px 5px; margin-left: 6px; vertical-align: middle; }
+  .status { display: inline-block; margin-top: 6px; font-size: 11.5px; font-weight: 600; border-radius: 10px; padding: 1px 8px;
+            background: var(--bg); color: var(--muted); }
+  .status.ok { background: var(--ok-soft); color: var(--ok); }
+  .status.bad { background: var(--bad-soft); color: var(--bad); }
+  #playerLabel { margin-top: 10px; min-height: 3.2em; background: var(--cc-soft); border-left: 5px solid var(--cc); border-radius: 6px 0 0 6px;
+                 padding: 6px 10px; font-size: 13px; line-height: 1.35; }
+  #playerLabel:empty { background: var(--bg); border-left-color: var(--line); }
+  #audio { width: 100%; margin-top: 10px; }
+  .actions { margin-top: 8px; text-align: right; }
+  #idle { color: var(--muted); font-size: 13.5px; }
 
-#main {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 20px;
-  padding: 10px;
-  align-items: flex-start;
-}
-
-#stationsHolder {
-  flex: 0 1 500px;
-}
-
-#stations {
-  border-collapse: collapse;
-  width: 100%;
-}
-#stations th, #stations td {
-  border-bottom: 1px solid #cccccc;
-  padding: 4px 8px;
-  text-align: left;
-}
-#stations td.logo {
-  width: 40px;
-  padding: 2px 4px;
-}
-#stations td.logo img {
-  display: block;
-  max-width: 32px;
-  max-height: 32px;
-}
-#stations tr.playing td {
-  background-color: #cceeff;
-}
-
-#player {
-  flex: 0 1 340px;
-  border: 1px solid #0066cc;
-  border-radius: 5px;
-  padding: 10px;
-}
-#player audio {
-  width: 100%;
-}
-#playerTitle {
-  font-weight: bold;
-}
-#playerStatus {
-  color: #666666;
-  font-size: 14px;
-}
-#playerLabel {
-  min-height: 3em;
-  margin: 10px 0;
-}
-#playerImage {
-  width: 320px;
-  height: 240px;
-  border: 1px solid #cccccc;
-  background-color: #f4f4f4;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #999999;
-}
-#playerImage img {
-  max-width: 100%;
-  max-height: 100%;
-}
+  @media (max-width: 800px) {
+    header { padding: 10px 12px; }
+    .kpis { display: none; }
+    #content { flex-direction: column-reverse; gap: 0; padding: 0 12px; }
+    #player { width: auto; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    #slide { aspect-ratio: auto; height: 120px; }
+  }
 </style>
 </head>
 <body>
 
-<div class="row">
-  <div class="column">
-    <button type="button" onclick="start_scan();">Start scan</button>
+<header>
+  <div class="top">
+    <div>
+      <h1>MpdCast <span>DAB</span></h1>
+      <div class="sub" id="scanner_status">&nbsp;</div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><b id="kpiStations">0</b><small>stations</small></div>
+      <div class="kpi"><b id="kpiGroups">0</b><small>ensembles</small></div>
+    </div>
   </div>
-  <div class="column">
-    <button type="button" onclick="stop_scan();">Stop scan</button>
+  <div class="scanner">
+    <button type="button" class="btn primary" id="start_button" onclick="start_scan();">Start scan</button>
+    <button type="button" class="btn" id="stop_button" onclick="stop_scan();" disabled>Stop scan</button>
+    <div id="progress"><div id="progressFill"></div><div id="progressText">&nbsp;</div></div>
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="save_button" disabled
+            title="Load these stations on the next start, without scan"
+            onclick="save_scan();">Save stations</button>
+    <button type="button" class="btn" id="download_button" disabled
+            onclick="location.href = 'DAB.m3u8';">Playlist</button>
+    <button type="button" class="btn" id="download_ts_button" disabled
+            title="MPEG-TS streams with label and slideshow"
+            onclick="location.href = 'DAB.m3u8?format=ts';">Playlist (MPEG-TS)</button>
   </div>
-  <div class="column">
-    <form method="get" action="DAB.m3u8">
-      <button type="submit" id="download_button" disabled="true">Download playlist</button>
-    </form>
-    <form method="get" action="DAB.m3u8">
-      <input type="hidden" name="format" value="ts">
-      <button type="submit" id="download_ts_button" disabled="true">Download playlist (MPEG-TS with label and pictures)</button>
-    </form>
-  </div>
-</div>
-<div class="rowfull" id=scanner_status>&nbsp;
-</div>
-<div id="progressBarHolder">
-  <div id="progressBar">
-    <div id="progressInformation">&nbsp;</div>
-  </div>
-</div>
+</header>
 
-<div id="main">
-  <div id="stationsHolder">
-    <table id="stations">
-      <thead><tr><th></th><th>Station</th><th>Channel</th><th></th></tr></thead>
-      <tbody id="stationsBody"></tbody>
-    </table>
-    <div id="noStations">No stations found yet. Start a scan.</div>
-  </div>
+<div id="content">
+  <main id="list">
+    <div id="stations"></div>
+    <div class="empty" id="noStations">No stations found yet. Start a scan.</div>
+  </main>
 
-  <div id="player" hidden>
-    <div id="playerTitle"></div>
-    <div id="playerStatus"></div>
-    <audio id="audio" controls></audio>
-    <div id="playerLabel"></div>
-    <div id="playerImage">No slideshow</div>
-    <p><button type="button" onclick="player.stop();">Stop</button></p>
-  </div>
+  <aside id="player">
+    <div class="card">
+      <div class="ph">Now playing</div>
+      <div id="idle">Select a station to play it.</div>
+      <div id="playerActive" hidden>
+        <div id="slide">No slideshow</div>
+        <div id="playerTitle"></div>
+        <span class="status" id="playerStatus"></span>
+        <div id="playerLabel"></div>
+        <audio id="audio" controls></audio>
+        <div class="actions"><button type="button" class="btn" onclick="player.stop();">Stop</button></div>
+      </div>
+    </div>
+  </aside>
 </div>
 
 <script>
@@ -203,16 +165,31 @@ function stop_scan () {
   xhr.send();
 }
 
+function save_scan () {
+  var xhr = new XMLHttpRequest();
+  xhr.onreadystatechange = function() {
+    if (this.readyState == 4 && this.status == 200) {
+      updateScannerDetails();
+    }
+  };
+  document.getElementById("save_button").disabled = true;
+  xhr.open("POST", "save_scan", true);
+  xhr.send();
+}
+
 var scanActive = null;
 
 function updateScannerDetails() {
   var xhr = new XMLHttpRequest();
   xhr.onreadystatechange = function() {
     if (this.readyState == 4 && this.status == 200) {
-      resp = JSON.parse(this.responseText)
+      var resp = JSON.parse(this.responseText)
       document.getElementById("scanner_status").innerHTML = resp.scanner_status
       document.getElementById("download_button").disabled = !resp.download_ready;
       document.getElementById("download_ts_button").disabled = !resp.download_ready;
+      document.getElementById("save_button").disabled = !resp.save_ready;
+      document.getElementById("start_button").disabled = resp.is_scan_active;
+      document.getElementById("stop_button").disabled = !resp.is_scan_active;
       progressbar.draw(resp.progress, resp.progress_text)
       // refresh the station list while scanning and once after the scan ended
       if (resp.is_scan_active || scanActive !== resp.is_scan_active) {
@@ -226,12 +203,10 @@ function updateScannerDetails() {
 }
 
 var progressbar = {
-
   draw: function (percentage, text) {
-    // set the background to the current percentage
-    document.getElementById("progressBar").style.backgroundSize = percentage + "% 100%";
-    // set the text
-    document.getElementById("progressInformation").innerHTML = text;
+    document.getElementById("progressFill").style.width = percentage + "%";
+    // the text is HTML of the server (eg &nbsp;)
+    document.getElementById("progressText").innerHTML = text;
   }
 };
 
@@ -241,6 +216,11 @@ function servicePath(station) {
 
 function logoUrl(station) {
   return "logo/" + servicePath(station);
+}
+
+function initials(name) {
+  return name.replace(/[^0-9A-Za-zÄÖÜäöü ]/g, "").split(" ").filter(Boolean)
+             .slice(0, 2).map(function (word) { return word[0]; }).join("").toUpperCase();
 }
 
 var stations = {
@@ -264,42 +244,87 @@ var stations = {
   },
 
   render: function (list) {
-    var body = document.getElementById("stationsBody");
-    body.textContent = "";
+    var holder = document.getElementById("stations");
+    holder.textContent = "";
+    // group by ensemble (multiplex, usually named after the operator), both sorted alphabetically
+    var byName = function (a, b) { return a.localeCompare(b, undefined, {sensitivity: "base", numeric: true}); };
+    var groupsByTitle = {};
     list.forEach(function (station) {
-      var row = body.insertRow();
-      row.dataset.channel = station.channel;
-      row.dataset.name = station.name;
-      var logoCell = row.insertCell();
-      logoCell.className = "logo";
-      if (station.logo) {
-        var logo = document.createElement("img");
-        logo.src = logoUrl(station);
-        logo.alt = "";
-        logoCell.appendChild(logo);
-      }
-      row.insertCell().textContent = station.name;
-      row.insertCell().textContent = station.channel;
-      var button = document.createElement("button");
-      button.type = "button";
-      button.textContent = "Play";
-      button.onclick = function () { player.play(station); };
-      row.insertCell().appendChild(button);
+      var title = station.ensemble || ("Channel " + station.channel);
+      (groupsByTitle[title] = groupsByTitle[title] || []).push(station);
     });
+    var groups = Object.keys(groupsByTitle).sort(byName).map(function (title) {
+      return {title: title,
+              stations: groupsByTitle[title].sort(function (a, b) { return byName(a.name, b.name); })};
+    });
+
+    groups.forEach(function (group) {
+      var head = document.createElement("div");
+      head.className = "off";
+      head.textContent = group.title + " ";
+      var count = document.createElement("small");
+      count.textContent = "· " + group.stations.length + (group.stations.length === 1 ? " station" : " stations");
+      head.appendChild(count);
+      holder.appendChild(head);
+
+      var grid = document.createElement("div");
+      grid.className = "stations";
+      group.stations.forEach(function (station) {
+        grid.appendChild(stations.createEntry(station));
+      });
+      holder.appendChild(grid);
+    });
+
+    document.getElementById("kpiStations").textContent = list.length;
+    document.getElementById("kpiGroups").textContent = groups.length;
     document.getElementById("noStations").hidden = list.length > 0;
   },
 
-  markPlaying: function () {
-    var rows = document.getElementById("stationsBody").rows;
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i];
-      var isPlaying = player.current !== null &&
-                      row.dataset.channel === player.current.channel &&
-                      row.dataset.name === player.current.name;
-      row.classList.toggle("playing", isPlaying);
-      // the device can not play while scanning
-      row.querySelector("button").disabled = !!scanActive;
+  createEntry: function (station) {
+    var entry = document.createElement("button");
+    entry.type = "button";
+    entry.className = "station";
+    entry.dataset.channel = station.channel;
+    entry.dataset.name = station.name;
+    entry.title = "Play " + station.name;
+    entry.onclick = function () { player.play(station); };
+
+    var logo = document.createElement("span");
+    logo.className = "logo";
+    if (station.logo) {
+      var img = document.createElement("img");
+      img.src = logoUrl(station);
+      img.alt = "";
+      logo.appendChild(img);
+    } else {
+      var text = document.createElement("i");
+      text.textContent = initials(station.name);
+      logo.appendChild(text);
     }
+    entry.appendChild(logo);
+
+    var name = document.createElement("span");
+    name.className = "name";
+    name.textContent = station.name;
+    entry.appendChild(name);
+
+    var state = document.createElement("span");
+    state.className = "state";
+    entry.appendChild(state);
+    return entry;
+  },
+
+  markPlaying: function () {
+    var entries = document.querySelectorAll("#stations .station");
+    entries.forEach(function (entry) {
+      var isPlaying = player.current !== null &&
+                      entry.dataset.channel === player.current.channel &&
+                      entry.dataset.name === player.current.name;
+      entry.classList.toggle("playing", isPlaying);
+      entry.querySelector(".state").textContent = isPlaying ? "▶" : "";
+      // the device can not play while scanning
+      entry.disabled = !!scanActive;
+    });
   }
 };
 
@@ -311,16 +336,24 @@ var player = {
 
   audio: function () { return document.getElementById("audio"); },
 
-  setStatus: function (text) {
-    document.getElementById("playerStatus").textContent = text;
+  // kind: "ok", "bad" or none
+  setStatus: function (text, kind) {
+    var status = document.getElementById("playerStatus");
+    status.textContent = text;
+    status.className = "status" + (kind ? " " + kind : "");
   },
 
   play: function (station) {
     this.stop();
     this.current = station;
     this.abort = new AbortController();
-    document.getElementById("player").hidden = false;
-    document.getElementById("playerTitle").textContent = station.name + " (" + station.channel + ")";
+    document.getElementById("idle").hidden = true;
+    document.getElementById("playerActive").hidden = false;
+    var title = document.getElementById("playerTitle");
+    title.textContent = station.name;
+    var channel = document.createElement("small");
+    channel.textContent = station.channel;
+    title.appendChild(channel);
     this.setStatus("Tuning...");
     this.showImage(null);
     this.startStream();
@@ -355,14 +388,15 @@ var player = {
     audio.pause();
     audio.removeAttribute("src");
     audio.load();
-    document.getElementById("player").hidden = true;
+    document.getElementById("idle").hidden = false;
+    document.getElementById("playerActive").hidden = true;
     document.getElementById("playerLabel").textContent = "";
     this.showImage(null);
     stations.markPlaying();
   },
 
   showImage: function (blob) {
-    var holder = document.getElementById("playerImage");
+    var holder = document.getElementById("slide");
     if (this.imageUrl) {
       URL.revokeObjectURL(this.imageUrl);
       this.imageUrl = null;
@@ -445,7 +479,7 @@ var player = {
 (function () {
   var audio = player.audio();
   audio.addEventListener("playing", function () {
-    player.setStatus("Playing");
+    player.setStatus("Playing", "ok");
     player.startMetadata();
   });
   audio.addEventListener("waiting", function () { player.setStatus("Buffering..."); });
@@ -456,7 +490,7 @@ var player = {
       var codes = {1: "aborted", 2: "network error", 3: "decode error", 4: "source not supported"};
       var err = audio.error;
       var text = err ? (codes[err.code] || ("code " + err.code)) + (err.message ? ": " + err.message : "") : "unknown";
-      player.setStatus("Playback failed (" + text + ")");
+      player.setStatus("Playback failed (" + text + ")", "bad");
     }
   });
 })();
