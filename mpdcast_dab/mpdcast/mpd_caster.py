@@ -17,7 +17,6 @@
 import asyncio
 import enum
 import logging
-import pathlib
 import time
 from typing import Any, Coroutine, List
 
@@ -30,7 +29,6 @@ from .browse import RADIO_IMAGE, BrowseContent, StationLogos
 from .cast_data import DEFAULT_IMAGE, CastData
 from .cast_device import CastDevice, LostReason
 from .cast_finder import CastFinder
-from .dabserver_connector import PICONS_PATH
 from .imageserver import ImageRequestHandler
 from .metadata import SOURCE_ERRORS, IcyStreamSource, LocalSongSource, Source, detect_source
 from .mpd_config import MpdConfig
@@ -42,8 +40,6 @@ logger = logging.getLogger(__name__)
 
 CAST_PATH = '/cast_receiver'
 CAST_PAGE = 'receiver.html'
-# directory of the DAB station logos, relative to the installation prefix
-PICONS_DIR = 'picons'
 # time to wait before reconnecting to MPD after a failed connection attempt
 MPD_RETRY_DELAY = 10
 # deviation (in seconds) of the MPD song position from the expected one, which is considered as a seek
@@ -74,7 +70,7 @@ class MpdCaster:
     self._image_cache = ImageRequestHandler(my_ip, port)
     receiver_url = URL.build(scheme = 'http', host = my_ip, port = port, path = CAST_PATH + '/' + CAST_PAGE)
     self._device        = CastDevice(receiver_url, self._on_receiver_command, self._on_app_closed)
-    self._station_logos = StationLogos(receiver_url)
+    self._station_logos = StationLogos()
     self._browse        = BrowseContent(self._image_cache, self._station_logos, receiver_url)
     self._commands      = CommandHandler(self._mpd, self)
 
@@ -102,10 +98,8 @@ class MpdCaster:
     return self._config.initialize()
 
   def get_routes(self, prefix: str) -> List[web.AbstractRouteDef]:
-    self._station_logos.picons_dir = pathlib.Path(prefix) / PICONS_DIR
     return (self._image_cache.get_routes()
-         + [web.static(CAST_PATH, prefix + '/cast_receiver'),
-            web.static(PICONS_PATH, self._station_logos.picons_dir)])
+         + [web.static(CAST_PATH, prefix + '/cast_receiver')])
 
   @property
   def device(self) -> CastDevice:

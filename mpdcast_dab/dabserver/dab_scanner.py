@@ -31,6 +31,8 @@ UiStatus = typing.TypedDict('UiStatus', {'scanner_status': str,
                                          'progress': int,
                                          'progress_text': str})
 
+Station = typing.TypedDict('Station', {'channel': str, 'name': str})
+
 class DabScanner(ChannelEventHandler, ChannelEventPass):
   SERVICE_DISCOVERY_TIMEOUT = 10
   # additional time to wait for service labels which were not received yet (eg weak signal)
@@ -64,14 +66,20 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
 
   def get_playlist(self, base_url: yarl.URL, suffix: str = '') -> str:
     playlist = '#EXTM3U\n'
+    for station in self.get_stations():
+      stream_url = base_url / station['channel'] / (station['name'] + suffix)
+      playlist+= '#EXTINF:-1,' + station['name'] + '\n'
+      playlist+= str(stream_url) + '\n'
+    return playlist
+
+  def get_stations(self) -> list[Station]:
+    stations: list[Station] = []
     for channel_name, channel_details in self.scan_results.items():
       for service_details in channel_details.values():
         # services without label can not be addressed (the stream URL contains the name)
         if service_details.get('name'):
-          stream_url = base_url / channel_name / (service_details['name'] + suffix)
-          playlist+= '#EXTINF:-1,' + service_details['name'] + '\n'
-          playlist+= str(stream_url) + '\n'
-    return playlist
+          stations.append({'channel': channel_name, 'name': service_details['name']})
+    return stations
 
   def status(self) -> UiStatus:
     if self._scanner_task:

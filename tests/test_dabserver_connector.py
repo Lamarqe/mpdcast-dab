@@ -4,7 +4,6 @@ import asyncio
 
 import aiohttp
 import pytest
-import yarl
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -142,19 +141,27 @@ async def test_new_image(server):
   assert server.requests.count('/image/next/5C/Station') == 2
 
 
-@pytest.mark.parametrize('path, file_name, logo_path', [
-  ('/stream/5C/Schwarzwaldradio', '5C_Schwarzwaldradio.png', '/picons/5C_Schwarzwaldradio.png'),
-  ('/stream/11D/BAYERN%203', '11D_BAYERN 3.png', '/picons/11D_BAYERN%203.png'),
-  ('/stream/11D/BAYERN%201%20Nby/Opf', '11D_BAYERN 1 Nby%2FOpf.png', '/picons/11D_BAYERN%201%20Nby%252FOpf.png'),
+@pytest.mark.parametrize('path, requested, logo_path', [
+  ('/stream/5C/Schwarzwaldradio', '/logo/5C/Schwarzwaldradio', '/logo/5C/Schwarzwaldradio'),
+  ('/stream/11D/BAYERN%203.ts', '/logo/11D/BAYERN 3', '/logo/11D/BAYERN%203'),
+  ('/stream/11D/BAYERN%201%20Nby/Opf', '/logo/11D/BAYERN 1 Nby/Opf', '/logo/11D/BAYERN%201%20Nby/Opf'),
 ])
-def test_logo_url(tmp_path, path, file_name, logo_path):
-  (tmp_path / file_name).write_bytes(b'PNG')
-  base_url = yarl.URL('http://192.168.2.48:8864/cast_receiver/receiver.html')
-  station = dab.DabserverStation('http://192.168.2.48:8864' + path)
-  assert station.logo_url(tmp_path, base_url) == 'http://192.168.2.48:8864' + logo_path
+async def test_logo_url(server, path, requested, logo_path):
+  server.responses[requested] = [(200, 'PNG')]
+  station = dab.DabserverStation(server.url(path))
+  assert await station.logo_url() == server.url(logo_path)
+  assert server.requests == [requested]
 
 
-def test_no_logo_url(tmp_path):
-  base_url = yarl.URL('http://192.168.2.48:8864/')
-  assert dab.DabserverStation('http://host/stream/5C/Station').logo_url(tmp_path, base_url) is None
-  assert dab.DabserverStation('http://host/other/5C/Station').logo_url(tmp_path, base_url) is None
+async def test_no_logo_url(server):
+  # the DAB server has no logo for the station
+  assert await dab.DabserverStation(server.url('/stream/5C/Station')).logo_url() is None
+  # no DAB stream: no request
+  assert await dab.DabserverStation(server.url('/other/5C/Station')).logo_url() is None
+  assert server.requests == ['/logo/5C/Station']
+
+
+async def test_logo_url_unreachable(server):
+  server.disconnect = True
+  with pytest.raises(aiohttp.ClientError):
+    await dab.DabserverStation(server.url('/stream/5C/Station')).logo_url()

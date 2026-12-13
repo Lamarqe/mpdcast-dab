@@ -158,7 +158,7 @@ async def detect_source(song: Song, mpd_client: Any, image_cache: ImageRequestHa
   tvh_channel = tvheadend_connector.TvheadendChannel(song.file)
   if await _initialize(tvh_channel, 'TvHeadend', song):
     return TvheadendSource(tvh_channel)
-  dab_station = dabserver_connector.DabserverStation(song.file, station_logos.dab_logo(song.file))
+  dab_station = dabserver_connector.DabserverStation(song.file, await station_logos.logo(song.file))
   if await _initialize(dab_station, 'DAB server', song):
     logger.info('new DAB station')
     return DabSource(dab_station)

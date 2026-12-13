@@ -202,7 +202,7 @@ async def test_entries_without_cover(caster, fake_mpd, cast_device, caplog):
 
 
 async def test_station_logos(caster, fake_mpd, cast_device, monkeypatch):
-  dab_logo = f'http://{MY_IP}:{MY_PORT}/picons/5C_Schwarzwaldradio.png'
+  dab_logo = 'http://192.168.2.48:8864/logo/5C/Schwarzwaldradio'
   tvh_url = 'http://192.168.2.48:9981/stream/channelname/BAYERN%203'
 
   class Station:
@@ -210,7 +210,7 @@ async def test_station_logos(caster, fake_mpd, cast_device, monkeypatch):
       self.song_url = song_url
     async def initialize(self):
       return False
-    def logo_url(self, picons_dir, receiver_url):
+    async def logo_url(self):
       return dab_logo if self.song_url == DAB_STATION['file'] else None
 
   class Channel:

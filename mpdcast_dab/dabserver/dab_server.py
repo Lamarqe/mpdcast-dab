@@ -17,8 +17,10 @@
 import asyncio
 import json
 import logging
+import pathlib
 import typing
 from aiohttp import web
+
 
 from .radio_controller import RadioController
 from .dab_scanner import DabScanner
@@ -28,6 +30,13 @@ from .icy_metadata import IcyMetadataInserter
 
 logger = logging.getLogger(__name__)
 
+# directory of the DAB station logos (picons), relative to the installation prefix
+PICONS_DIR = 'picons'
+
+def picon_file_name(channel_name: str, station_name: str) -> str:
+  """The logo files are named <channel>_<station>.png, a '/' in the station name is stored as '%2F'."""
+  return channel_name + '_' + station_name.replace('/', '%2F') + '.png'
+
 class DabServer():
 
   def __init__(self, decode: bool = True) -> None:
@@ -36,6 +45,7 @@ class DabServer():
     self._shutdown_in_progress: bool                   = False
     self._dab_device:           DabDevice              = DabDevice(decode_audio = decode)
     self._audio_mimetype:       str                    = 'wav' if decode else 'aac'
+    self._picons_dir:           pathlib.Path           = pathlib.Path('/usr/share/mpdcast-dab') / PICONS_DIR
 
   def _radio_controller(self) -> RadioController:
     if not self._radio_controller_obj:
@@ -59,12 +69,15 @@ class DabServer():
     return True
 
   def get_routes(self, prefix: str) -> typing.List[web.AbstractRouteDef]:
+    self._picons_dir = pathlib.Path(prefix) / PICONS_DIR
     return [web.get(r'', self.webui(prefix)),
             web.get('/favicon.ico', self.webui_favicon(prefix)),
             web.get('/DAB.m3u8', self.get_scanner_playlist),
             web.get('/get_scanner_details', self.get_scanner_details),
+            web.get('/get_stations', self.get_stations),
             web.post('/start_scan', self.start_scan),
             web.post('/stop_scan', self.stop_scan),
+            web.get(r'/logo/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_logo),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}.ts', self.get_ts_stream),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_audio),
             web.get(r'/image/current/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_current_image),
@@ -90,6 +103,20 @@ class DabServer():
     resp = self._scanner().status()
     return web.Response(body = json.dumps(resp), content_type = 'application/json')
 
+  def _logo_file(self, channel: str, service: str) -> pathlib.Path:
+    return self._picons_dir / picon_file_name(channel, service)
+
+  async def get_stations(self, request: web.Request) -> web.Response:
+    resp = [{**station, 'logo': self._logo_file(station['channel'], station['name']).is_file()}
+            for station in self._scanner().get_stations()]
+    return web.Response(body = json.dumps(resp), content_type = 'application/json')
+
+  async def get_logo(self, request: web.Request) -> web.FileResponse:
+    logo = self._logo_file(request.match_info['channel'], request.match_info['service'])
+    if not logo.is_file():
+      raise web.HTTPNotFound()
+    return web.FileResponse(logo)
+
   async def stop(self) -> None:
     self._shutdown_in_progress = True
     self._radio_controller().stop()
@@ -101,9 +128,12 @@ class DabServer():
   def _wav_header(self, is_float: bool, channels: int, bit_rate: int, sample_rate: int) -> bytes:
     bo: typing.Literal['little', 'big'] = 'little'
     enc = 'ascii'
+    # The stream has no end, so its size is unknown. 0xFFFFFFFF is the common value for this.
+    # Zero would be read as "no audio data" (eg Firefox fails with NS_ERROR_DOM_MEDIA_METADATA_ERR)
+    stream_size = 0xFFFFFFFF
     # RIFF header
     return (bytes('RIFF', enc)                                         # Chunk ID
-          + (0).to_bytes(4, bo)                                        # Chunk size: stream -> set to zero
+          + stream_size.to_bytes(4, bo)                                # Chunk size: unknown (stream)
           + bytes('WAVE', enc)                                         # Format
 
           # Sub-chunk 1
@@ -118,7 +148,7 @@ class DabServer():
 
           # Sub-chunk 2
           + bytes('data', enc)                                         # Sub-chunk 2 ID
-          + (0).to_bytes(4, bo))                                       # Sub-chunk 2 size: stream -> set to zero
+          + stream_size.to_bytes(4, bo))                               # Sub-chunk 2 size: unknown (stream)
 
   async def get_next_image(self, request: web.Request) -> web.Response:
     channel = request.match_info['channel']

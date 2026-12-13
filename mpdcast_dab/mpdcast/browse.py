@@ -16,7 +16,6 @@
 
 import asyncio
 import logging
-import pathlib
 from typing import Any, Protocol
 
 import aiohttp
@@ -68,22 +67,21 @@ def create_browse_item(song: Song, image_url: str, is_current: bool = False) -> 
 
 class StationLogos:
   """
-  Station logo URLs of radio streams: the DAB station logo of the picons directory, otherwise
+  Station logo URLs of radio streams: the station logo of the DAB server, otherwise
   the channel icon of TvHeadend. The lookup is done once per stream URL.
   """
 
-  def __init__(self, receiver_url: URL) -> None:
-    self._receiver_url = receiver_url
-    # DAB station logos, named <channel>_<station>.png. Depends on the installation prefix
-    self.picons_dir = pathlib.Path('/usr/share/mpdcast-dab/picons')
+  def __init__(self) -> None:
     self._logos: dict[str, str | None] = {}
-
-  def dab_logo(self, song_file: str) -> str | None:
-    return dabserver_connector.DabserverStation(song_file).logo_url(self.picons_dir, self._receiver_url)
 
   async def logo(self, song_file: str) -> str | None:
     if song_file not in self._logos:
-      logo_url = self.dab_logo(song_file)
+      try:
+        logo_url = await dabserver_connector.DabserverStation(song_file).logo_url()
+      except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        # DAB server not reachable (yet): not cached, so the next lookup tries again
+        logger.debug('No DAB station logo for %s: %s', song_file, str(exc) or type(exc).__name__)
+        return None
       if not logo_url:
         tvh_channel = tvheadend_connector.TvheadendChannel(song_file)
         try:

@@ -62,7 +62,7 @@ class ServiceData():
   def __init__(self) -> None:
     # properties for most recent data.
     # Can be used directly by user applications to get the most recent data
-    self.picture:     Picture
+    self.picture:     Picture = {'type': '', 'data': b'', 'name': ''}
     self.label:       str     = ''
     self.sample_rate: int     = 0
     self.mode:        str     = ''

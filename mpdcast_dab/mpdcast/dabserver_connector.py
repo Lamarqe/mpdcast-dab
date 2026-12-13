@@ -16,12 +16,10 @@
 
 from __future__ import annotations
 import asyncio
-import pathlib
 import re
 import time
 import logging
 import typing
-import urllib.parse
 import aiohttp
 import yarl
 
@@ -30,8 +28,8 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# URL path of the station logos (picons) on the web server of MpdCast
-PICONS_PATH = '/picons'
+# maximum time to wait for the DAB server when looking up a station logo
+LOGO_TIMEOUT = 5
 # DAB channel names like 5C or 11D, as in the routes of the DAB server
 DAB_CHANNEL = re.compile(r'[0-9]{1,2}[A-Z]')
 DAB_IMAGE = 'https://www.worlddab.org/image/content/2054/400x235_DABplus_Logo_Farbe_sRGB.png'
@@ -90,19 +88,19 @@ class DabserverStation():
       return None
     return path_items[2], '/'.join(path_items[3:]).removesuffix('.ts')
 
-  def logo_url(self, picons_dir: pathlib.Path, base_url: yarl.URL) -> str | None:
+  async def logo_url(self) -> str | None:
     """
-    URL of the station logo, served by MpdCast from the picons directory, if there is one.
-    The logo files are named <channel>_<station>.png, a '/' in the station name is stored as '%2F'.
+    URL of the station logo on the DAB server, if it has one. No request for other streams.
+    Raises aiohttp.ClientError / TimeoutError if the DAB server can not be reached.
     """
     stream = self._parse_stream_path()
     if not stream:
       return None
     channel_name, station_name = stream
-    file_name = channel_name + '_' + station_name.replace('/', '%2F') + '.png'
-    if not (picons_dir / file_name).is_file():
-      return None
-    return str(base_url.with_path(PICONS_PATH + '/' + urllib.parse.quote(file_name), encoded=True))
+    logo_url = self.song_url.with_path('logo/' + channel_name + '/' + station_name)
+    async with aiohttp.ClientSession() as session:
+      async with session.head(logo_url, timeout=aiohttp.ClientTimeout(total=LOGO_TIMEOUT)) as logo_response:
+        return str(logo_url) if logo_response.status == 200 else None
 
   def fill_cast_data(self, cast_data: CastData) -> bool:
     if not self._initialized:

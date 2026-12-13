@@ -127,7 +127,7 @@ class NoDabserverStation:
   async def initialize(self) -> bool:
     return False
 
-  def logo_url(self, picons_dir: Any, receiver_url: Any) -> str | None:
+  async def logo_url(self) -> str | None:
     return None
 
 

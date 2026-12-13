@@ -5,7 +5,6 @@ import logging
 
 import aiohttp
 import pytest
-import yarl
 
 from mpdcast_dab.mpdcast import dabserver_connector, metadata, tvheadend_connector
 from mpdcast_dab.mpdcast.browse import StationLogos
@@ -32,18 +31,42 @@ class FailingConnector:
   async def initialize(self):
     raise aiohttp.ClientConnectionError('Connection refused')
 
+  async def logo_url(self):
+    raise aiohttp.ClientConnectionError('Connection refused')
+
 
 async def test_unreachable_servers_are_no_sources(monkeypatch, caplog):
   monkeypatch.setattr(tvheadend_connector, 'TvheadendChannel', FailingConnector)
   monkeypatch.setattr(dabserver_connector, 'DabserverStation', FailingConnector)
   song = Song('http://192.168.2.48:9981/stream/channelname/X', name='X')
-  logos = StationLogos(yarl.URL('http://192.168.2.48:8864/'))
-  monkeypatch.setattr(logos, 'dab_logo', lambda song_file: None)
+  logos = StationLogos()
   with caplog.at_level(logging.DEBUG):
     source = await metadata.detect_source(song, None, None, logos)
   assert isinstance(source, metadata.IcyStreamSource)
   assert 'TvHeadend is no source of http://192.168.2.48:9981/stream/channelname/X' in caplog.text
   assert 'DAB server is no source of' in caplog.text
+
+
+async def test_unreachable_dab_server_logo_is_not_cached(monkeypatch):
+  class Station:
+    reachable = False
+    lookups = 0
+    def __init__(self, song_url, logo_url=None):
+      self.song_url = song_url
+    async def logo_url(self):
+      Station.lookups += 1
+      if not Station.reachable:
+        raise aiohttp.ClientConnectionError('Connection refused')
+      return 'http://192.168.2.48:8864/logo/5C/Station'
+  monkeypatch.setattr(dabserver_connector, 'DabserverStation', Station)
+  logos = StationLogos()
+  song_file = 'http://192.168.2.48:8864/stream/5C/Station'
+  assert await logos.logo(song_file) is None
+  Station.reachable = True
+  assert await logos.logo(song_file) == 'http://192.168.2.48:8864/logo/5C/Station'
+  # found logos are cached
+  assert await logos.logo(song_file) == 'http://192.168.2.48:8864/logo/5C/Station'
+  assert Station.lookups == 2
 
 
 async def test_source_without_changes():

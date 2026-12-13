@@ -71,7 +71,7 @@ class FakeDabserverStation:
     await self.details['image_changed'].wait()
     self.details['image_changed'].clear()
 
-  def logo_url(self, picons_dir, receiver_url):
+  async def logo_url(self):
     return self.details.get('logo') if self.details else None
 
 
@@ -173,7 +173,7 @@ async def test_tvheadend_channel_without_epg(caster, fake_mpd, cast_device):
 
 
 def dab_station(**details):
-  return {'name': 'Schwarzwaldradio', 'label': '', 'image': 'http://picons/5C_Schwarzwaldradio.png',
+  return {'name': 'Schwarzwaldradio', 'label': '', 'image': 'http://192.168.2.48:8864/logo/5C/Schwarzwaldradio',
           'label_changed': asyncio.Event(), 'image_changed': asyncio.Event(), **details}
 
 
@@ -184,7 +184,7 @@ async def test_dab_station_with_label_and_image_updates(caster, fake_mpd, cast_d
   with caplog.at_level(logging.INFO):
     await start_playing(fake_mpd, cast_device, DAB_STATION)
   assert 'new DAB station' in caplog.text
-  assert sent_details(cast_device) == ('Schwarzwaldradio', '', 'http://picons/5C_Schwarzwaldradio.png', None)
+  assert sent_details(cast_device) == ('Schwarzwaldradio', '', 'http://192.168.2.48:8864/logo/5C/Schwarzwaldradio', None)
 
   station['label'] = 'Patrick Hernandez - Born To Be Alive'
   station['label_changed'].set()

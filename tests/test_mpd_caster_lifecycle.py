@@ -257,5 +257,4 @@ async def test_media_status_without_session(caster, fake_mpd, cast_device):
 def test_routes(caster, tmp_path):
   routes = caster.get_routes(str(tmp_path))
   paths = [getattr(route, 'prefix', None) or route.path for route in routes]
-  assert paths == ['/mpd_image/{song_path:.+}', '/cast_receiver', '/picons']
-  assert caster._station_logos.picons_dir == tmp_path / mpd_caster.PICONS_DIR
+  assert paths == ['/mpd_image/{song_path:.+}', '/cast_receiver']

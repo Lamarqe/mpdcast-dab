@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
+<meta charset="utf-8">
 <title>MpdCast DAB</title>
 <link rel="icon" href="/favicon.ico">
 <style>
@@ -65,79 +66,400 @@ button[disabled]{
   color: #666666;
 }
 
+#main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  padding: 10px;
+  align-items: flex-start;
+}
+
+#stationsHolder {
+  flex: 0 1 500px;
+}
+
+#stations {
+  border-collapse: collapse;
+  width: 100%;
+}
+#stations th, #stations td {
+  border-bottom: 1px solid #cccccc;
+  padding: 4px 8px;
+  text-align: left;
+}
+#stations td.logo {
+  width: 40px;
+  padding: 2px 4px;
+}
+#stations td.logo img {
+  display: block;
+  max-width: 32px;
+  max-height: 32px;
+}
+#stations tr.playing td {
+  background-color: #cceeff;
+}
+
+#player {
+  flex: 0 1 340px;
+  border: 1px solid #0066cc;
+  border-radius: 5px;
+  padding: 10px;
+}
+#player audio {
+  width: 100%;
+}
+#playerTitle {
+  font-weight: bold;
+}
+#playerStatus {
+  color: #666666;
+  font-size: 14px;
+}
+#playerLabel {
+  min-height: 3em;
+  margin: 10px 0;
+}
+#playerImage {
+  width: 320px;
+  height: 240px;
+  border: 1px solid #cccccc;
+  background-color: #f4f4f4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #999999;
+}
+#playerImage img {
+  max-width: 100%;
+  max-height: 100%;
+}
 </style>
+</head>
 <body>
 
 <div class="row">
   <div class="column">
-    <button type="button" onclick="start_scan();">Start scan</button> 
+    <button type="button" onclick="start_scan();">Start scan</button>
   </div>
   <div class="column">
-    <button type="button" onclick="stop_scan();">Stop scan</button> 
+    <button type="button" onclick="stop_scan();">Stop scan</button>
   </div>
   <div class="column">
-		<form method="get" action="DAB.m3u8">
-			 <button type="submit" id="download_button" disabled="true">Download playlist</button>
-		</form>
-		<form method="get" action="DAB.m3u8">
-			 <input type="hidden" name="format" value="ts">
-			 <button type="submit" id="download_ts_button" disabled="true">Download playlist (MPEG-TS with label and pictures)</button>
-		</form>
+    <form method="get" action="DAB.m3u8">
+      <button type="submit" id="download_button" disabled="true">Download playlist</button>
+    </form>
+    <form method="get" action="DAB.m3u8">
+      <input type="hidden" name="format" value="ts">
+      <button type="submit" id="download_ts_button" disabled="true">Download playlist (MPEG-TS with label and pictures)</button>
+    </form>
   </div>
 </div>
 <div class="rowfull" id=scanner_status>&nbsp;
 </div>
 <div id="progressBarHolder">
-	<div id="progressBar">
-		<div id="progressInformation">&nbsp;</div>
-	</div>
+  <div id="progressBar">
+    <div id="progressInformation">&nbsp;</div>
+  </div>
 </div>
 
+<div id="main">
+  <div id="stationsHolder">
+    <table id="stations">
+      <thead><tr><th></th><th>Station</th><th>Channel</th><th></th></tr></thead>
+      <tbody id="stationsBody"></tbody>
+    </table>
+    <div id="noStations">No stations found yet. Start a scan.</div>
+  </div>
+
+  <div id="player" hidden>
+    <div id="playerTitle"></div>
+    <div id="playerStatus"></div>
+    <audio id="audio" controls></audio>
+    <div id="playerLabel"></div>
+    <div id="playerImage">No slideshow</div>
+    <p><button type="button" onclick="player.stop();">Stop</button></p>
+  </div>
+</div>
 
 <script>
 function start_scan () {
+  player.stop();
   var xhr = new XMLHttpRequest();
-	xhr.onreadystatechange = function() {
-		if (this.readyState == 4 && this.status == 200) {
+  xhr.onreadystatechange = function() {
+    if (this.readyState == 4 && this.status == 200) {
       updateScannerDetails();
-		}
-	};
+    }
+  };
   document.getElementById("scanner_status").innerHTML = "Starting scan..."
-	xhr.open("POST", "start_scan", true);
-	xhr.send();
+  xhr.open("POST", "start_scan", true);
+  xhr.send();
 }
 
 function stop_scan () {
   var xhr = new XMLHttpRequest();
   document.getElementById("scanner_status").innerHTML = "Stopping scan..."
-	xhr.open("POST", "stop_scan", true);
-	xhr.send();
+  xhr.open("POST", "stop_scan", true);
+  xhr.send();
 }
+
+var scanActive = null;
 
 function updateScannerDetails() {
   var xhr = new XMLHttpRequest();
-	xhr.onreadystatechange = function() {
-		if (this.readyState == 4 && this.status == 200) {
-			resp = JSON.parse(this.responseText)
-			document.getElementById("scanner_status").innerHTML = resp.scanner_status
-      document.getElementById("download_button").disabled = !resp.download_ready; 
-      document.getElementById("download_ts_button").disabled = !resp.download_ready; 
+  xhr.onreadystatechange = function() {
+    if (this.readyState == 4 && this.status == 200) {
+      resp = JSON.parse(this.responseText)
+      document.getElementById("scanner_status").innerHTML = resp.scanner_status
+      document.getElementById("download_button").disabled = !resp.download_ready;
+      document.getElementById("download_ts_button").disabled = !resp.download_ready;
       progressbar.draw(resp.progress, resp.progress_text)
-		}
-	};
-	xhr.open("GET", "get_scanner_details", true);
-	xhr.send();
+      // refresh the station list while scanning and once after the scan ended
+      if (resp.is_scan_active || scanActive !== resp.is_scan_active) {
+        scanActive = resp.is_scan_active;
+        stations.update();
+      }
+    }
+  };
+  xhr.open("GET", "get_scanner_details", true);
+  xhr.send();
 }
 
 var progressbar = {
-	
-	draw: function (percentage, text) {
+
+  draw: function (percentage, text) {
     // set the background to the current percentage
     document.getElementById("progressBar").style.backgroundSize = percentage + "% 100%";
     // set the text
     document.getElementById("progressInformation").innerHTML = text;
-	}
+  }
 };
+
+function servicePath(station) {
+  return encodeURIComponent(station.channel) + "/" + encodeURIComponent(station.name);
+}
+
+function logoUrl(station) {
+  return "logo/" + servicePath(station);
+}
+
+var stations = {
+  lastJson: null,
+
+  update: async function () {
+    try {
+      var resp = await fetch("get_stations");
+      if (!resp.ok) {
+        return;
+      }
+      var json = await resp.text();
+      if (json !== this.lastJson) {
+        this.lastJson = json;
+        this.render(JSON.parse(json));
+      }
+    } catch (e) {
+      // ignore, next update will retry
+    }
+    this.markPlaying();
+  },
+
+  render: function (list) {
+    var body = document.getElementById("stationsBody");
+    body.textContent = "";
+    list.forEach(function (station) {
+      var row = body.insertRow();
+      row.dataset.channel = station.channel;
+      row.dataset.name = station.name;
+      var logoCell = row.insertCell();
+      logoCell.className = "logo";
+      if (station.logo) {
+        var logo = document.createElement("img");
+        logo.src = logoUrl(station);
+        logo.alt = "";
+        logoCell.appendChild(logo);
+      }
+      row.insertCell().textContent = station.name;
+      row.insertCell().textContent = station.channel;
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Play";
+      button.onclick = function () { player.play(station); };
+      row.insertCell().appendChild(button);
+    });
+    document.getElementById("noStations").hidden = list.length > 0;
+  },
+
+  markPlaying: function () {
+    var rows = document.getElementById("stationsBody").rows;
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var isPlaying = player.current !== null &&
+                      row.dataset.channel === player.current.channel &&
+                      row.dataset.name === player.current.name;
+      row.classList.toggle("playing", isPlaying);
+      // the device can not play while scanning
+      row.querySelector("button").disabled = !!scanActive;
+    }
+  }
+};
+
+var player = {
+  current: null,
+  abort: null,
+  metadataRunning: false,
+  imageUrl: null,
+
+  audio: function () { return document.getElementById("audio"); },
+
+  setStatus: function (text) {
+    document.getElementById("playerStatus").textContent = text;
+  },
+
+  play: function (station) {
+    this.stop();
+    this.current = station;
+    this.abort = new AbortController();
+    document.getElementById("player").hidden = false;
+    document.getElementById("playerTitle").textContent = station.name + " (" + station.channel + ")";
+    this.setStatus("Tuning...");
+    this.showImage(null);
+    this.startStream();
+    stations.markPlaying();
+  },
+
+  startStream: function () {
+    var audio = this.audio();
+    audio.src = "stream/" + servicePath(this.current);
+    audio.play().catch(function () {});
+  },
+
+  // The WAV header of the endless stream states the maximum size (4 GiB). Firefox takes it
+  // as the real length, so the playback ends after about 6 hours at 48 kHz: start it again.
+  // Label and slideshow continue, or start again with the "playing" event if their requests ended meanwhile.
+  restartStream: function () {
+    if (!this.current) {
+      return;
+    }
+    this.setStatus("Reconnecting...");
+    this.startStream();
+  },
+
+  stop: function () {
+    if (this.abort) {
+      this.abort.abort();
+      this.abort = null;
+    }
+    this.current = null;
+    this.metadataRunning = false;
+    var audio = this.audio();
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    document.getElementById("player").hidden = true;
+    document.getElementById("playerLabel").textContent = "";
+    this.showImage(null);
+    stations.markPlaying();
+  },
+
+  showImage: function (blob) {
+    var holder = document.getElementById("playerImage");
+    if (this.imageUrl) {
+      URL.revokeObjectURL(this.imageUrl);
+      this.imageUrl = null;
+    }
+    holder.textContent = "";
+    if (blob) {
+      this.imageUrl = URL.createObjectURL(blob);
+      var img = document.createElement("img");
+      img.src = this.imageUrl;
+      holder.appendChild(img);
+    } else if (this.current && this.current.logo) {
+      // no slide received yet: show the station logo instead
+      var logo = document.createElement("img");
+      logo.src = logoUrl(this.current);
+      holder.appendChild(logo);
+    } else {
+      holder.textContent = "No slideshow";
+    }
+  },
+
+  // Started once the audio plays, so the service is subscribed.
+  // Fetch the current value once (404: nothing received yet), then wait for updates (long polling).
+  // A failing update request means the stream ended: stop until the audio plays again.
+  follow: async function (kind, station, signal, show) {
+    var path = servicePath(station);
+    var options = {signal: signal, cache: "no-store"};
+    try {
+      var resp = await fetch(kind + "/current/" + path, options);
+      if (resp.ok) {
+        await show(resp);
+      }
+      while (true) {
+        resp = await fetch(kind + "/next/" + path, options);
+        if (!resp.ok) {
+          return;
+        }
+        await show(resp);
+      }
+    } catch (e) {
+      // aborted or connection lost
+    }
+  },
+
+  startMetadata: function () {
+    if (!this.current || this.metadataRunning) {
+      return;
+    }
+    var self = this;
+    var station = this.current;
+    var signal = this.abort.signal;
+    this.metadataRunning = true;
+    Promise.all([this.followLabel(station, signal), this.followImage(station, signal)])
+      .then(function () {
+        if (!signal.aborted) {
+          self.metadataRunning = false;
+        }
+      });
+  },
+
+  followLabel: function (station, signal) {
+    return this.follow("label", station, signal, async function (resp) {
+      var text = await resp.text();
+      if (!signal.aborted) {
+        document.getElementById("playerLabel").textContent = text;
+      }
+    });
+  },
+
+  followImage: function (station, signal) {
+    var self = this;
+    return this.follow("image", station, signal, async function (resp) {
+      var blob = await resp.blob();
+      if (!signal.aborted) {
+        self.showImage(blob);
+      }
+    });
+  }
+};
+
+(function () {
+  var audio = player.audio();
+  audio.addEventListener("playing", function () {
+    player.setStatus("Playing");
+    player.startMetadata();
+  });
+  audio.addEventListener("waiting", function () { player.setStatus("Buffering..."); });
+  audio.addEventListener("ended",   function () { player.restartStream(); });
+  audio.addEventListener("pause",   function () { if (player.current) player.setStatus("Paused"); });
+  audio.addEventListener("error",   function () {
+    if (player.current) {
+      var codes = {1: "aborted", 2: "network error", 3: "decode error", 4: "source not supported"};
+      var err = audio.error;
+      var text = err ? (codes[err.code] || ("code " + err.code)) + (err.message ? ": " + err.message : "") : "unknown";
+      player.setStatus("Playback failed (" + text + ")");
+    }
+  });
+})();
 
 updateScannerDetails();
 setInterval(updateScannerDetails, 1000);
