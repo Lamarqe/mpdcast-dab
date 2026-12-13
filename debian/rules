@@ -1,6 +1,8 @@
 #!/usr/bin/make -f
 export DH_VERBOSE=1
 export PYBUILD_NAME = mpdcast-dab
+# the unit tests (tests/) need pytest and are run in the development environment, not when building the package
+export PYBUILD_DISABLE = test
 
 %:
 	dh $@ --builddirectory=build --with python3 --buildsystem=pybuild
