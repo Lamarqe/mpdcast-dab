@@ -124,7 +124,9 @@ MPD can be controlled from the cast device and from the cast controls of the pho
 
 Video (55 s) on a Nest Hub: MPD songs, seeking, shuffle and repeat, the queue, and a DAB+ station with dynamic label and slideshow:
 
-VIDEO_LINK
+
+https://github.com/user-attachments/assets/aa51e883-9562-4fe4-a707-abf69f602a4f
+
 
 Cast controls in the Google Home app on Android:
 
