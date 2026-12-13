@@ -19,6 +19,7 @@ Table of contents
   * [Usage](#usage)
     * [Command-line parameters](#command-line-parameters) 
     * [DAB+ Server](#dab-server)
+    * [MPD Cast](#mpd-cast)
   * [Supported Hardware](#supported-hardware)
   * [Building](#building)
 
@@ -98,20 +99,36 @@ Appending `.ts` to a stream URL (eg `http://192.168.2.48:8864/stream/10C/GONG%20
 
 The streams can be played with VLC (title and picture) and MPD (title).
 
-![MPEG-TS stream in VLC](https://github.com/Lamarqe/mpdcast-dab/raw/main/dab_ts_vlc.png)
-
-DAB+ audio uses a frame length of 960 samples, which the player must support: VLC does (libfaad), MPD requires FFmpeg >= 9.
-This feature requires FFmpeg >= 6 (libavcodec, libavformat, libswscale) at build time.
+![MPEG-TS stream in VLC](https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/dab_ts_vlc.png)
 
 #### Web UI
 The web UI is available on the configured port (eg `http://192.168.2.48:8864`).
 
-![Screenshot](https://github.com/Lamarqe/mpdcast-dab/raw/main/dab_webui.png)
+![Screenshot](https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/dab_webui.png)
 
 * **Start scan** searches all DAB channels for radio services. The stations are listed during the scan, grouped by ensemble and sorted alphabetically.
 * **Save stations** stores the scan result. It is loaded on the next start, without a new scan.
-* Selecting a station plays it in the browser, together with its dynamic label and slideshow. During a scan, playback is not possible.
+* Selecting a station plays it in the browser, together with its dynamic label and slideshow.
 * **Playlist** and **Playlist (MPEG-TS)** download the playlists described above.
+
+### MPD Cast
+When MPD starts playback, MpdCast DAB casts the MPD stream to the cast device configured in mpd.conf (see [Configuration](#configuration)).
+
+The cast device shows:
+* local songs with title, artist and cover
+* TvHeadend channels with the current program and its progress
+* DAB+ stations with station logo, dynamic label and slideshow
+* the MPD queue; on devices with a touch display, an entry can be selected to play it
+
+MPD can be controlled from the cast device and from the cast controls of the phone: play / pause / stop, next / previous, shuffle, repeat and seeking within songs.
+
+Video (55 s) on a Nest Hub: MPD songs, seeking, shuffle and repeat, the queue, and a DAB+ station with dynamic label and slideshow:
+
+VIDEO_LINK
+
+Cast controls in the Google Home app on Android:
+
+<img src="https://github.com/Lamarqe/mpdcast-dab/raw/main/docs/cast_android.png" alt="Cast controls in the Google Home app" width="300">
 
 Supported Hardware
 ====================
