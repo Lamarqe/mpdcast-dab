@@ -185,7 +185,10 @@ class RadioController(ChannelEventHandler, ChannelEventPass):
     for service in self._services.values():
       if service.controller:
         return
-    # no subscription found
+    # no subscription found. Keep a pending reset (eg of a service unsubscribed while a request was waiting):
+    # replacing it would leave it running without the possibility to cancel it
+    if self._channel_reset_task:
+      return
     self._channel_reset_task = asyncio.get_running_loop().create_task(self._reset_channel_later())
 
   async def _reset_channel_later(self) -> None:
