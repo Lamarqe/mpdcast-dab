@@ -154,6 +154,35 @@ async def test_stop_quits_the_app(caster, fake_mpd, cast_device):
   assert cast_device.controller.calls.count(('update_local_receiver_path',)) == 2
 
 
+async def test_new_app_reuses_the_session_id_of_the_previous_app(caster, fake_mpd, cast_device):
+  await start_casting(caster, fake_mpd, cast_device)
+  await start_playing(fake_mpd, cast_device, LOCAL_SONG)
+  cast_device.chromecast.set_status(APP_LOCAL)
+  fake_mpd.status_data['state'] = 'stop'
+  fake_mpd.notify()
+  await until(lambda: ('quit_app',) in cast_device.chromecast.calls)
+  cast_device.controller.report_app_closed()
+  # the new app reports media session 1 again: the load is recognized nevertheless
+  await start_playing(fake_mpd, cast_device, LOCAL_SONG)
+  assert cast_device.controller.session_id == 1
+  assert len(cast_device.controller.loads()) == 2
+
+
+async def test_stop_quits_the_app_after_a_failed_load(caster, fake_mpd, cast_device, monkeypatch, caplog):
+  monkeypatch.setattr(device_module, 'CAST_LOAD_TIMEOUT', 0.05)
+  await start_casting(caster, fake_mpd, cast_device)
+  cast_device.controller.auto_session = False
+  set_playing(fake_mpd, LOCAL_SONG)
+  with caplog.at_level(logging.WARNING):
+    fake_mpd.notify()
+    await until(lambda: 'Timeout while waiting for the cast device to load the stream' in caplog.text)
+  # play_media started the app
+  cast_device.chromecast.set_status(APP_LOCAL)
+  fake_mpd.status_data['state'] = 'stop'
+  fake_mpd.notify()
+  await until(lambda: ('quit_app',) in cast_device.chromecast.calls)
+
+
 async def test_stop_without_running_app(caster, fake_mpd, cast_device):
   await start_casting(caster, fake_mpd, cast_device)
   await start_playing(fake_mpd, cast_device, LOCAL_SONG)

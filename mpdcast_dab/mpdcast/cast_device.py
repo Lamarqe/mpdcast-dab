@@ -238,12 +238,16 @@ class CastDevice(pychromecast.controllers.receiver.CastStatusListener,
 
   # listeners, called from the pychromecast thread
   def new_media_status(self, status: pychromecast.controllers.media.MediaStatus) -> None:
-    if status.media_session_id and self._loop:
-      self._loop.call_soon_threadsafe(self._media_session_started, status.media_session_id)
+    if self._loop:
+      self._loop.call_soon_threadsafe(self._media_session_changed, status.media_session_id)
 
-  def _media_session_started(self, session_id: int) -> None:
+  def _media_session_changed(self, session_id: int | None) -> None:
+    # Without session (the receiver app was closed: pychromecast erases the media status), the session id
+    # is forgotten: a new app instance counts its sessions from 1 again, so its first session might
+    # otherwise have the id of the previous one and the load would not be recognized.
     self._media_session_id = session_id
-    self._media_event.set()
+    if session_id:
+      self._media_event.set()
 
   def load_media_failed(self, queue_item_id: int, error_code: int) -> None:
     pass

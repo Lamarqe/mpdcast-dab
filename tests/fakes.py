@@ -240,6 +240,13 @@ class FakeMediaController:
   def set_music_track_media_metadata(self, *args: Any) -> None:
     self.calls.append(('set_music_track_media_metadata', *args))
 
+  def report_app_closed(self) -> None:
+    """pychromecast erases the media status when the receiver app is closed. A new app counts from 1 again."""
+    self.session_id = 0
+    status = types.SimpleNamespace(media_session_id=None)
+    for listener in self.status_listeners:
+      listener.new_media_status(status)
+
   def report_media_session(self, session_id: int | None = None) -> None:
     self.session_id = session_id if session_id is not None else self.session_id + 1
     status = types.SimpleNamespace(media_session_id=self.session_id)

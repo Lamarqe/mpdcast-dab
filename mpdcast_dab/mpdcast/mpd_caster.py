@@ -213,6 +213,9 @@ class MpdCaster:
       if mpd_state == 'play':
         await self._load_stream(reload = False)
         self._processed_song = None
+      elif mpd_state == 'stop':
+        # the receiver app may run without casting: play_media started it, but loading the stream failed
+        self._stop_casting()
     elif mpd_state == 'stop':
       self._stop_casting()
     elif mpd_state == 'play' and previous_state == 'pause':
