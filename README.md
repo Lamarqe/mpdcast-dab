@@ -36,6 +36,8 @@ The cast device shows:
 
 MPD can be controlled from the cast device and from the cast controls of the phone: play / pause / stop, next / previous, shuffle, repeat and seeking within songs.
 
+The volume of MPD and the volume of the cast device are kept in sync while casting (requires `mixer_type "null"`, see [Configuration](#configuration)). At the start of casting, MPD takes over the volume of the cast device.
+
 https://github.com/user-attachments/assets/aa51e883-9562-4fe4-a707-abf69f602a4f
 
 Cast controls in the Google Home app on Android:
@@ -98,6 +100,7 @@ Configuration
 MpdCast DAB reads mpd.conf and requires / reads the following properties in it:
   * `audio_output` of type `"httpd"` must be enabled
   * the `name` property must be set to your chromecast device name, eg: `"Nest Hub"`
+  * optional: `mixer_type "null"` enables the volume control in MPD clients, which is forwarded to the cast device. MPD itself does not change the audio data.
 
 example config:
 
@@ -105,13 +108,14 @@ example config:
 audio_output {
         type            "httpd"
         name            "Nest Hub"
+        mixer_type      "null"          # enable audio control, but outside of MPD
         encoder         "lame"          # optional, vorbis or lame
         port            "8000"
-        bind_to_address "0.0.0.0"               # optional, IPv4 or IPv6
-        quality         "7.0"                   # do not define if bitrate is defined
-        bitrate         "192"                   # do not define if quality is defined
+        bind_to_address "0.0.0.0"       # optional, IPv4 or IPv6
+        quality         "7.0"           # do not define if bitrate is defined
+        bitrate         "192"           # do not define if quality is defined
         format          "48000:16:2"
-        max_clients     "0"                     # optional 0=no limit
+        max_clients     "0"             # optional 0=no limit
 }
 ```
 

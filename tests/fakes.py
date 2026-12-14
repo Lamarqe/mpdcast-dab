@@ -121,6 +121,12 @@ class FakeMPDClient:
   async def single(self, state: int) -> None:
     self._record('single', state)
 
+  async def setvol(self, volume: int) -> None:
+    """Like MPD with a mixer: stores the volume and reports the change (mixer)."""
+    self._record('setvol', volume)
+    self.status_data['volume'] = str(volume)
+    self.notify(['mixer'])
+
 
 class FakeChromecast:
   """Replaces pychromecast.Chromecast. Tests report status changes with report_status() / report_connection()."""
@@ -133,12 +139,27 @@ class FakeChromecast:
     self.status_listeners: list[Any] = []
     self.connection_listeners: list[Any] = []
     self.disconnect_error: Exception | None = None
+    self.socket_client = types.SimpleNamespace(receiver_controller=FakeCastReceiverController(self))
+    # volume of the cast device (None: not reported), and whether it reports a set volume (like a real device)
+    self.volume_level: float | None = None
+    self.volume_control_type = 'attenuation'
+    self.confirms_volume = True
     if ready:
       self.set_status(app_id)
 
   def set_status(self, app_id: str | None) -> None:
-    self.status = types.SimpleNamespace(app_id=app_id)
+    self.status = types.SimpleNamespace(app_id=app_id, volume_level=self.volume_level,
+                                        volume_control_type=self.volume_control_type)
     self.status_event.set()
+
+  def set_volume_level(self, level: float | None, report: bool = True) -> None:
+    """The volume of the cast device changed (eg its buttons): updates the status and reports it."""
+    self.volume_level = level
+    assert self.status
+    if report:
+      self.report_status(self.status.app_id)
+    else:
+      self.set_status(self.status.app_id)
 
   @property
   def app_id(self) -> str | None:
@@ -175,6 +196,19 @@ class FakeChromecast:
   def report_connection(self, status: str) -> None:
     for listener in self.connection_listeners:
       listener.new_connection_status(types.SimpleNamespace(status=status))
+
+
+class FakeCastReceiverController:
+  """The receiver controller of FakeChromecast (pychromecast: chromecast.socket_client.receiver_controller)."""
+
+  def __init__(self, chromecast: FakeChromecast) -> None:
+    self._chromecast = chromecast
+
+  def set_volume(self, level: float) -> float:
+    self._chromecast.calls.append(('set_volume', level))
+    if self._chromecast.confirms_volume:
+      self._chromecast.set_volume_level(level)
+    return level
 
 
 class FakeReceiverController:

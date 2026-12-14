@@ -39,6 +39,11 @@ CAST_LOAD_TIMEOUT = 30
 CAST_READY_TIMEOUT = 10
 # maximum time to wait for the MPD http stream to deliver data before loading it on the cast device
 STREAM_START_TIMEOUT = 30
+# time within which the cast device reports a volume set by mpdcast. Until then, reports of this volume are
+# considered as the confirmation of the set volume, not as a change on the cast device.
+VOLUME_ECHO_TIMEOUT = 5
+# volume control type of cast devices whose volume cannot be changed
+VOLUME_CONTROL_FIXED = 'fixed'
 
 
 class LostReason(enum.Enum):
@@ -79,10 +84,11 @@ class CastDevice(pychromecast.controllers.receiver.CastStatusListener,
   """
 
   def __init__(self, receiver_url: URL, on_command: Callable[[ReceiverCommand], None],
-               on_app_closed: Callable[[], None]) -> None:
+               on_app_closed: Callable[[], None], on_volume_changed: Callable[[int], None] | None = None) -> None:
     self.receiver_url = receiver_url
     self._on_command    = on_command
     self._on_app_closed = on_app_closed
+    self._on_volume_changed = on_volume_changed
     self.chromecast: pychromecast.Chromecast | None = None
     self.controller: LocalMediaPlayerController | None = None
     self.channel:    ReceiverChannel | None = None
@@ -99,6 +105,10 @@ class CastDevice(pychromecast.controllers.receiver.CastStatusListener,
     self.stream_type: str | None = None
     # song details last sent, used when reloading the stream
     self.sent_cast_data: CastData | None = None
+    # volume level (0..1) of the last cast status, to detect its changes
+    self._reported_volume: float | None = None
+    # volumes (in percent) set by mpdcast and not reported by the cast device yet: (volume, time.monotonic())
+    self._sent_volumes: list[tuple[int, float]] = []
 
   @property
   def connected(self) -> bool:
@@ -134,6 +144,8 @@ class CastDevice(pychromecast.controllers.receiver.CastStatusListener,
     self.channel    = None
     self.stream_type = None
     self.sent_cast_data = None
+    self._reported_volume = None
+    self._sent_volumes = []
     if chromecast:
       # Stop the reconnection attempts of pychromecast. Otherwise the orphaned
       # connection would reconnect later on and report its status changes to us.
@@ -228,6 +240,45 @@ class CastDevice(pychromecast.controllers.receiver.CastStatusListener,
     self.sent_cast_data = cast_data
     return True
 
+  # volume
+
+  @property
+  def volume(self) -> int | None:
+    """The volume of the cast device in percent. None if unknown or if it cannot be changed (fixed volume)."""
+    status = self.chromecast.status if self.chromecast and self.chromecast.status_event.is_set() else None
+    level = getattr(status, 'volume_level', None)
+    if level is None or getattr(status, 'volume_control_type', None) == VOLUME_CONTROL_FIXED:
+      return None
+    return round(level * 100)
+
+  async def set_volume(self, volume: int) -> None:
+    """Sets the volume of the cast device (in percent), unless it is unknown or fixed."""
+    chromecast = self.chromecast
+    if not chromecast or self.volume is None:
+      return
+    logger.info('Setting the volume of the cast device to %d', volume)
+    self._sent_volumes.append((volume, time.monotonic()))
+    # (newer pychromecast versions wait for the response of the cast device)
+    await asyncio.get_running_loop().run_in_executor(
+      None, chromecast.socket_client.receiver_controller.set_volume, volume / 100)
+
+  def _volume_reported(self, level: float | None) -> None:
+    """A cast status with the given volume level: reports changes not made by set_volume."""
+    if level is None or level == self._reported_volume:
+      return
+    self._reported_volume = level
+    volume = round(level * 100)
+    now = time.monotonic()
+    self._sent_volumes = [(sent, sent_time) for sent, sent_time in self._sent_volumes
+                          if now - sent_time < VOLUME_ECHO_TIMEOUT]
+    sent_volumes = [sent for sent, _ in self._sent_volumes]
+    if volume in sent_volumes:
+      # the cast device confirmed a set volume (and skipped the ones set before it)
+      del self._sent_volumes[:sent_volumes.index(volume) + 1]
+      return
+    if self._on_volume_changed and self.volume is not None:
+      self._on_volume_changed(volume)
+
   def quit_app(self) -> None:
     """Quits the receiver app. (Only if the cast device reported its status, otherwise its app is unknown.)"""
     self.stream_type = None
@@ -253,6 +304,8 @@ class CastDevice(pychromecast.controllers.receiver.CastStatusListener,
     pass
 
   def new_cast_status(self, status: pychromecast.controllers.receiver.CastStatus) -> None:
+    if self._loop:
+      self._loop.call_soon_threadsafe(self._volume_reported, getattr(status, 'volume_level', None))
     if status.app_id != APP_LOCAL and self._loop:
       self._loop.call_soon_threadsafe(self._on_app_closed)
 

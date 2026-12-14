@@ -59,7 +59,7 @@ class MpdCaster:
   """
   Casts the MPD playback to the cast device (named as the httpd output in the MPD configuration):
   starts the receiver app when MPD starts playing, sends the song details, forwards the commands of the
-  receiver to MPD and quits the app when MPD stops.
+  receiver to MPD, keeps the volumes of MPD and the cast device in sync and quits the app when MPD stops.
   The connections to the cast device and to MPD are re-established when lost.
   """
 
@@ -69,7 +69,8 @@ class MpdCaster:
     self._mpd: Any    = mpd.asyncio.MPDClient()
     self._image_cache = ImageRequestHandler(my_ip, port)
     receiver_url = URL.build(scheme = 'http', host = my_ip, port = port, path = CAST_PATH + '/' + CAST_PAGE)
-    self._device        = CastDevice(receiver_url, self._on_receiver_command, self._on_app_closed)
+    self._device        = CastDevice(receiver_url, self._on_receiver_command, self._on_app_closed,
+                                     self._on_cast_volume_changed)
     self._station_logos = StationLogos()
     self._browse        = BrowseContent(self._image_cache, self._station_logos, receiver_url)
     self._commands      = CommandHandler(self._mpd, self)
@@ -86,6 +87,9 @@ class MpdCaster:
     # MPD clients. None if the current song is not seekable.
     self._sent_position: tuple[str, float, float] | None = None
     self._sent_receiver_state: ReceiverState | None = None
+    # MPD volume, known while casting: the cast device volume is forwarded to MPD and vice versa.
+    # None if MPD has no volume control (requires mixer_type "null" for the httpd output).
+    self._mpd_volume: int | None = None
     # follows the changes of the details of the current song (eg DAB labels, next TvHeadend show)
     self._source_task: asyncio.Task | None = None
     self._command_tasks: set[asyncio.Task] = set()
@@ -182,8 +186,11 @@ class MpdCaster:
     try:
       # MPD reports changes only: process the current state first
       await self._handle_mpd_status(mpd_status)
-      async for _ in self._mpd.idle():
-        await self._handle_mpd_status(await self._mpd.status())
+      async for changes in self._mpd.idle():
+        mpd_status = await self._mpd.status()
+        await self._handle_mpd_status(mpd_status)
+        if 'mixer' in changes:
+          await self._mpd_volume_changed(mpd_status)
     except mpd.base.ConnectionError:
       # connection to MPD lost
       self._stop_casting()
@@ -293,6 +300,8 @@ class MpdCaster:
       loaded = await self._device.load(self._stream_url(), stream_type, cast_data, reload)
       if loaded:
         self._state = CastState.CASTING
+        if not reload:
+          await self._adopt_cast_volume()
       return loaded
 
   async def reload_stream(self) -> bool:
@@ -338,6 +347,49 @@ class MpdCaster:
     self._state = CastState.IGNORING
     self._stop_source()
     self._start_command_task(self._stop_mpd())
+
+  # volume
+
+  async def _adopt_cast_volume(self) -> None:
+    """At the start of casting, MPD takes over the volume of the cast device (the volume which is heard)."""
+    self._mpd_volume = None
+    try:
+      mpd_volume = int((await self._mpd.status()).get('volume', -1))
+      cast_volume = self._device.volume
+      if mpd_volume < 0 or cast_volume is None:
+        logger.info('Volume sync disabled: %s', 'MPD has no volume control (requires mixer_type "null" for '
+                    'the httpd output)' if mpd_volume < 0 else 'the volume of the cast device is unknown or fixed')
+        return
+      if mpd_volume != cast_volume:
+        logger.info('Setting the MPD volume to the volume of the cast device: %d', cast_volume)
+        await self._mpd.setvol(cast_volume)
+      self._mpd_volume = cast_volume
+    except mpd.base.CommandError as exc:
+      logger.warning('Failed to set the MPD volume: %s', str(exc))
+
+  async def _mpd_volume_changed(self, mpd_status: dict[str, Any]) -> None:
+    """The MPD volume changed (eg by an MPD client): forwards it to the cast device."""
+    volume = int(mpd_status.get('volume', -1))
+    if self._state != CastState.CASTING or self._mpd_volume is None or volume < 0 or volume == self._mpd_volume:
+      # (equal: the volume was set by mpdcast)
+      return
+    self._mpd_volume = volume
+    await self._device.set_volume(volume)
+
+  def _on_cast_volume_changed(self, volume: int) -> None:
+    """The volume was changed on the cast device (eg its buttons or the Google Home app): forwards it to MPD."""
+    if (self._state != CastState.CASTING or self._mpd_volume is None or not self._mpd.connected
+        or volume == self._mpd_volume):
+      return
+    logger.info('Volume changed on the cast device: %d', volume)
+    self._mpd_volume = volume
+    self._start_command_task(self._set_mpd_volume(volume))
+
+  async def _set_mpd_volume(self, volume: int) -> None:
+    try:
+      await self._mpd.setvol(volume)
+    except (mpd.base.CommandError, mpd.base.ConnectionError) as exc:
+      logger.warning('Failed to set the MPD volume: %s', str(exc))
 
   # song details
 
