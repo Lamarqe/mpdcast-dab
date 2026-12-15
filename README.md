@@ -7,7 +7,8 @@ MpdCast DAB combines two major functionalitities:
     * MPD local database
     * TvHeadend
     * The included DAB+ streaming server itself
-    * Remote control of MPD from the cast device or the cast controls of the phone: next / previous, play / pause / stop, shuffle and repeat
+    * Cast control using your favorite MPD client
+    * Remote control of MPD from the cast device or the google home app 
 
 MpdCast DAB is based on the DAB+ implementation of welle.io (https://github.com/AlbrechtL/welle.io), with a significantly improved reception algorithm for weak channels.
 
@@ -34,9 +35,10 @@ The cast device shows:
 * DAB+ stations with station logo, dynamic label and slideshow
 * the MPD queue; on devices with a touch display, an entry can be selected to play it
 
-MPD can be controlled from the cast device and from the cast controls of the phone: play / pause / stop, next / previous, shuffle, repeat and seeking within songs.
+Control of the cast device playback is done by default from your favorite MPD client application (e.g. M.A.L.P, but also iOS or Windows applications). 
+In reverse direction, MPD can be controlled from the cast device and from the cast controls of the phone: play / pause / stop, next / previous, shuffle, repeat and seeking within songs.
 
-The volume of MPD and the volume of the cast device are kept in sync while casting (requires `mixer_type "null"`, see [Configuration](#configuration)). At the start of casting, MPD takes over the volume of the cast device.
+The volume of MPD and the volume of the cast device are kept in sync while casting. At the start of casting, MPD takes over the volume of the cast device.
 
 https://github.com/user-attachments/assets/aa51e883-9562-4fe4-a707-abf69f602a4f
 
