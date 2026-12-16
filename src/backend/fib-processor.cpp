@@ -32,6 +32,39 @@
 #include "charsets.h"
 #include "MathHelper.h"
 
+#include <cstdlib>
+#include <set>
+#include <sstream>
+
+// Analysis output of the ensemble structure (data services, user applications),
+// enabled by the environment variable MPDCAST_FIG_LOG. Every distinct entry is logged once.
+static bool figLogEnabled()
+{
+    static const bool enabled = std::getenv("MPDCAST_FIG_LOG") != nullptr;
+    return enabled;
+}
+
+static void figLog(uint16_t eId, const std::string& text)
+{
+    static std::set<std::string> seen;
+    static std::mutex seenMutex;
+    std::stringstream line;
+    line << "E=" << std::hex << std::setw(4) << std::setfill('0') << eId << " " << text;
+    std::lock_guard<std::mutex> lock(seenMutex);
+    if (seen.insert(line.str()).second) {
+        std::clog << "FIGLOG " << line.str() << std::endl;
+    }
+}
+
+static std::string figHex(const uint8_t *d, int bitOffset, int bytes)
+{
+    std::stringstream ss;
+    for (int i = 0; i < bytes; i++) {
+        ss << std::hex << std::setw(2) << std::setfill('0') << (int)getBits_8(d, bitOffset + 8 * i);
+    }
+    return ss.str();
+}
+
 FIBProcessor::FIBProcessor(RadioControllerInterface& mr) :
     myRadioInterface(mr)
 {
@@ -237,6 +270,14 @@ int16_t FIBProcessor::HandleFIG0Extension1(
         bitOffset += 32;
     }
 
+    if (figLogEnabled()) {
+        const auto& sc = subChannels[subChId];
+        std::stringstream ss;
+        ss << "FIG0/1 SubChId=" << subChId << " start=" << sc.startAddr << " CU=" << sc.length
+           << " prot=" << sc.protection() << " bitrate=" << sc.bitrate();
+        figLog(ensembleId, ss.str());
+    }
+
     return bitOffset / 8;   // we return bytes
 }
 
@@ -331,6 +372,20 @@ int16_t FIBProcessor::HandleFIG0Extension2(
 
     for (i = 0; i < numberofComponents; i ++) {
         uint8_t TMid    = getBits_2 (d, lOffset);
+        if (figLogEnabled()) {
+            std::stringstream ss;
+            ss << "FIG0/2 SId=" << std::hex << SId << std::dec << " pd=" << (int)pd << " comp=" << i
+               << " TMid=" << (int)TMid;
+            if (TMid == 3) {
+                ss << " SCId=" << getBits(d, lOffset + 2, 12);
+            }
+            else {
+                ss << (TMid == 0 ? " ASCTy=" : " DSCTy=") << getBits_6(d, lOffset + 2)
+                   << " SubChId=" << getBits_6(d, lOffset + 8);
+            }
+            ss << " PS=" << getBits_1(d, lOffset + 14);
+            figLog(ensembleId, ss.str());
+        }
         if (TMid == 00)  {  // Audio
             uint8_t ASCTy   = getBits_6 (d, lOffset + 2);
             uint8_t SubChId = getBits_6 (d, lOffset + 8);
@@ -375,16 +430,25 @@ void FIBProcessor::FIG0Extension3 (uint8_t *d)
 int16_t FIBProcessor::HandleFIG0Extension3(uint8_t *d, int16_t used)
 {
     int16_t SCId            = getBits (d, used * 8, 12);
-    //int16_t CAOrgflag       = getBits_1 (d, used * 8 + 15);
+    int16_t CAOrgflag       = getBits_1 (d, used * 8 + 15);
     int16_t DGflag          = getBits_1 (d, used * 8 + 16);
     int16_t DSCTy           = getBits_6 (d, used * 8 + 18);
     int16_t SubChId         = getBits_6 (d, used * 8 + 24);
     int16_t packetAddress   = getBits (d, used * 8 + 30, 10);
     //uint16_t        CAOrg   = getBits (d, used * 8 + 40, 16);
 
+    if (figLogEnabled()) {
+        std::stringstream ss;
+        ss << "FIG0/3 SCId=" << SCId << " CAOrgFlag=" << CAOrgflag
+           << " DGflag=" << DGflag << " DSCTy=" << DSCTy << " SubChId=" << SubChId
+           << " packetAddress=" << packetAddress;
+        figLog(ensembleId, ss.str());
+    }
+
     ServiceComponent *packetComp = findPacketComponent(SCId);
 
-    used += 56 / 8;
+    // 40 bits per entry, plus the 16 bit CAOrg field if the CAOrg flag is set
+    used += (CAOrgflag ? 56 : 40) / 8;
     if (packetComp) {
         packetComp->subchannelId = SubChId;
         packetComp->DSCTy = DSCTy;
@@ -555,13 +619,21 @@ int16_t FIBProcessor::HandleFIG0Extension13(
     SCIds       = getBits_4 (d, lOffset);
     NoApplications = getBits_4 (d, lOffset + 4);
     lOffset += 8;
+    std::vector<uint16_t> appTypes;
 
 //    std::clog << "fib-processor: HandleFIG0Extension13 NoApplications " << NoApplications << " ";
 
     for (i = 0; i < NoApplications; i++) {
         int16_t appType = getBits (d, lOffset, 11);
         int16_t length  = getBits_5 (d, lOffset + 11);
+        if (figLogEnabled()) {
+            std::stringstream ss;
+            ss << "FIG0/13 SId=" << std::hex << SId << " SCIdS=" << SCIds << " UAType=0x" << appType
+               << std::dec << " len=" << length << " data=" << figHex(d, lOffset + 16, length);
+            figLog(ensembleId, ss.str());
+        }
         lOffset += (11 + 5 + 8 * length);
+        appTypes.push_back(appType);
 //        std::clog << " ";
         switch (appType) {
             case 0x000:     // reserved for future use
@@ -602,8 +674,7 @@ int16_t FIBProcessor::HandleFIG0Extension13(
 
 //    std::clog << std::endl;
 
-    (void)SId;
-    (void)SCIds;
+    userApplications[{SId, (uint8_t)SCIds}] = appTypes;
     return lOffset / 8;
 }
 
@@ -616,6 +687,9 @@ void FIBProcessor::FIG0Extension14 (uint8_t *d)
         int16_t subChId = getBits_6 (d, used * 8);
         uint8_t fecScheme = getBits_2 (d, used * 8 + 6);
         used = used + 1;
+        if (figLogEnabled()) {
+            figLog(ensembleId, "FIG0/14 SubChId=" + std::to_string(subChId) + " FEC=" + std::to_string(fecScheme));
+        }
 
         for (int i = 0; i < 64; i++) {
             if (subChannels[i].subChId == subChId) {
@@ -810,6 +884,11 @@ void FIBProcessor::process_FIG1(uint8_t *d)
                 service->serviceLabel.fig1_flag = getBits(d, offset, 16);
                 service->serviceLabel.fig1_label = label;
                 service->serviceLabel.setCharset(charSet);
+                if (figLogEnabled()) {
+                    std::stringstream ss;
+                    ss << "FIG1/1 SId=" << std::hex << SId << " label=" << label;
+                    figLog(ensembleId, ss.str());
+                }
                 // std::clog << "fib-processor:" << "FIG1/1: SId = %4x\t%s\n", SId, label) << std::endl;
             }
             break;
@@ -843,6 +922,11 @@ void FIBProcessor::process_FIG1(uint8_t *d)
                 offset += 8;
             }
 
+            if (figLogEnabled()) {
+                std::stringstream ss;
+                ss << "FIG1/4 SId=" << std::hex << SId << " SCIdS=" << (int)SCidS << " label=" << label;
+                figLog(ensembleId, ss.str());
+            }
             component = findComponent(SId, SCidS);
             if (component) {
                 component->componentLabel.fig1_flag = getBits(d, offset, 16);
@@ -866,6 +950,11 @@ void FIBProcessor::process_FIG1(uint8_t *d)
                 service->serviceLabel.fig1_flag = getBits(d, offset, 16);
                 service->serviceLabel.fig1_label = label;
                 service->serviceLabel.setCharset(charSet);
+                if (figLogEnabled()) {
+                    std::stringstream ss;
+                    ss << "FIG1/5 SId=" << std::hex << SId << " label=" << label;
+                    figLog(ensembleId, ss.str());
+                }
 
 #ifdef  MSC_DATA__
                 myRadioInterface.onServiceDetected(SId);
@@ -1267,6 +1356,7 @@ void FIBProcessor::clearEnsemble()
     subChannels.resize(64);
     services.clear();
     serviceRepeatCount.clear();
+    userApplications.clear();
     timeLastServiceDecrement = std::chrono::steady_clock::now();
     timeLastFCT0Frame = std::chrono::system_clock::now();
 }
@@ -1305,6 +1395,13 @@ std::list<ServiceComponent> FIBProcessor::getComponents(const Service& s) const
     }
 
     return c;
+}
+
+std::vector<uint16_t> FIBProcessor::getUserApplications(uint32_t sId, uint8_t scids) const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto it = userApplications.find({sId, scids});
+    return it == userApplications.end() ? std::vector<uint16_t>() : it->second;
 }
 
 Subchannel FIBProcessor::getSubchannel(const ServiceComponent& sc) const

@@ -51,11 +51,19 @@ DabAudio::DabAudio(
         ProgrammeHandlerInterface& phi,
         const std::string& dumpFileName,
         bool decodeAudio) :
-    myProgrammeHandler(phi),
-    mscBuffer(64 * 32768),
-    dumpFileName(dumpFileName)
+    DabAudio(fragmentSize, bitRate, protection,
+             std::make_unique<DecoderAdapter>(phi, bitRate, dabModus, dumpFileName, decodeAudio))
 {
-    this->dabModus         = dabModus;
+}
+
+DabAudio::DabAudio(
+        int16_t fragmentSize,
+        int16_t bitRate,
+        ProtectionSettings protection,
+        std::unique_ptr<DabProcessor> processor) :
+    our_dabProcessor(std::move(processor)),
+    mscBuffer(64 * 32768)
+{
     this->fragmentSize     = fragmentSize;
     this->bitRate          = bitRate;
 
@@ -75,9 +83,6 @@ DabAudio::DabAudio(
         protectionHandler = make_unique<EEPProtection>(
                 bitRate, profile_is_eep_a, (int)protection.eepLevel);
     }
-
-    our_dabProcessor = make_unique<DecoderAdapter>(
-            myProgrammeHandler, bitRate, dabModus, dumpFileName, decodeAudio);
 
     running = true;
     ourThread = std::thread(&DabAudio::run, this);

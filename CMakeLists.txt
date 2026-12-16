@@ -89,11 +89,14 @@ set(backend_sources
     src/backend/charsets.cpp
     src/backend/dab-constants.cpp
     src/backend/mot_manager.cpp
+    src/backend/mot_directory.cpp
     src/backend/pad_decoder.cpp
     src/backend/eep-protection.cpp
     src/backend/fib-processor.cpp
     src/backend/fic-handler.cpp
     src/backend/msc-handler.cpp
+    src/backend/packet_decoder.cpp
+    src/backend/spi_decoder.cpp
     src/backend/freq-interleaver.cpp
     src/backend/ofdm-decoder.cpp
     src/backend/ofdm-processor.cpp
@@ -123,6 +126,7 @@ set(welle_py_sources
 set(input_sources
     src/input/input_factory.cpp
     src/input/null_device.cpp
+    src/input/raw_file.cpp
 )
 
 if(LIBRTLSDR_FOUND)

@@ -30,6 +30,7 @@
 
 #include "input_factory.h"
 #include "null_device.h"
+#include "raw_file.h"
 
 #ifdef HAVE_RTLSDR
 #include "rtl_sdr.h"
@@ -122,6 +123,11 @@ CVirtualInput* CInputFactory::GetManualDevice(RadioControllerInterface& radioCon
     CVirtualInput *InputDevice = nullptr;
 
     try {
+        if (device.rfind(CRawFile::PREFIX_REALTIME, 0) == 0)
+            InputDevice = new CRawFile(device.substr(CRawFile::PREFIX_REALTIME.size()), true);
+        else if (device.rfind(CRawFile::PREFIX_FAST, 0) == 0)
+            InputDevice = new CRawFile(device.substr(CRawFile::PREFIX_FAST.size()), false);
+        else
 #ifdef HAVE_RTLSDR
         if (device == "rtl_sdr")
             InputDevice = new CRTL_SDR(radioController);
@@ -129,6 +135,10 @@ CVirtualInput* CInputFactory::GetManualDevice(RadioControllerInterface& radioCon
 #endif
             std::clog << "InputFactory:"
                 "Unknown device \"" << device << "\"." << std::endl;
+    }
+    catch (const std::exception& e) {
+        std::clog << "InputFactory:"
+            "Error while opening device \"" << device << "\": " << e.what() << std::endl;
     }
     catch (...) {
         std::clog << "InputFactory:"

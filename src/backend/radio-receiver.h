@@ -78,6 +78,9 @@ class RadioReceiver {
         bool addServiceToDecode(ProgrammeHandlerInterface& handler,
                 const std::string& dumpFileName, const Service& s);
 
+        /* Packet mode data component, whose MSC data groups can be decoded */
+        static bool isDecodablePacketData(const ServiceComponent& sc);
+
         bool removeServiceToDecode(const Service& s);
 
         uint16_t getEnsembleId(void) const;
@@ -97,6 +100,9 @@ class RadioReceiver {
          * subch field equals to -1
          */
         Subchannel getSubchannel(const ServiceComponent& sc) const;
+
+        /* User application types (FIG 0/13) of a service component */
+        std::vector<uint16_t> getUserApplications(uint32_t sId, uint8_t scids) const;
 
         DABParams& getParams();
 

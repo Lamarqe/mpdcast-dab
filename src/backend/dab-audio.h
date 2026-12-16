@@ -40,6 +40,8 @@
 class DabProcessor;
 class Protection;
 
+// Decoding of a sub-channel: deinterleaving, depuncturing, Viterbi decoding and energy dispersal.
+// The logical frames are passed to the processor: the audio decoder or, for packet mode data, the packet decoder.
 class DabAudio : public DabVirtual
 {
     public:
@@ -50,19 +52,19 @@ class DabAudio : public DabVirtual
                   ProgrammeHandlerInterface& phi,
                   const std::string& dumpFileName,
                   bool decodeAudio);
+        DabAudio(int16_t fragmentSize,
+                  int16_t bitRate,
+                  ProtectionSettings protection,
+                  std::unique_ptr<DabProcessor> processor);
         virtual ~DabAudio(void);
         DabAudio(const DabAudio&) = delete;
         DabAudio& operator=(const DabAudio&) = delete;
 
         int32_t process(const softbit_t *v, int16_t cnt);
 
-    protected:
-        ProgrammeHandlerInterface& myProgrammeHandler;
-
     private:
         void    run(void);
         std::atomic<bool> running;
-        AudioServiceComponentType dabModus;
         int16_t fragmentSize;
         int16_t bitRate;
         std::vector<uint8_t> outV;
@@ -76,8 +78,6 @@ class DabAudio : public DabVirtual
         std::unique_ptr<Protection> protectionHandler;
         std::unique_ptr<DabProcessor> our_dabProcessor;
         RingBuffer<softbit_t> mscBuffer;
-
-        const std::string dumpFileName;
 };
 
 #endif

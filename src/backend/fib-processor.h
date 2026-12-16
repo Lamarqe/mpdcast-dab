@@ -26,6 +26,7 @@
 #define FIB_PROCESSOR
 
 #include <vector>
+#include <map>
 #include <list>
 #include <unordered_map>
 #include <chrono>
@@ -52,6 +53,8 @@ class FIBProcessor {
         Service getService(uint32_t sId) const;
         std::list<ServiceComponent> getComponents(const Service& s) const;
         Subchannel getSubchannel(const ServiceComponent& sc) const;
+        // user application types (FIG 0/13) of a service component, eg 0x7 for SPI
+        std::vector<uint16_t> getUserApplications(uint32_t sId, uint8_t scids) const;
         std::chrono::system_clock::time_point getTimeLastFCT0Frame() const;
 
     private:
@@ -130,6 +133,8 @@ class FIBProcessor {
         std::vector<ServiceComponent> components;
         std::vector<Service> services;
         std::unordered_map<uint32_t, uint8_t> serviceRepeatCount;
+        // user application types by SId and SCIdS (FIG 0/13)
+        std::map<std::pair<uint32_t, uint8_t>, std::vector<uint16_t>> userApplications;
         std::chrono::steady_clock::time_point timeLastServiceDecrement;
         std::chrono::system_clock::time_point timeLastFCT0Frame;
 };

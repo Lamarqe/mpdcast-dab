@@ -24,6 +24,7 @@
 #include <sstream>
 
 #include "backend/radio-receiver.h"
+#include "backend/spi_decoder.h"
 #include "input/input_factory.h"
 #include "various/channels.h"
 #ifdef HAVE_TS_ENCODER
@@ -53,6 +54,129 @@ static void logStats(const py::object& logger, const std::string& text)
   logger.attr("info")(text);
 }
 
+// --- SPI (EPG) data as python dicts. Times are UTC seconds since 1970 ---
+// user application type of the SPI (TS 101 756, table 16)
+static const uint16_t UA_TYPE_SPI = 0x7;
+
+static py::object spiBearerToPy(const spi_bearer_t& bearer)
+{
+  if (!bearer.valid)
+    return py::none();
+  py::dict d;
+  d["ecc"] = bearer.ecc;
+  d["eid"] = bearer.eid;
+  d["sid"] = bearer.sid;
+  d["scids"] = bearer.scids;
+  return d;
+}
+
+static void spiTextsToPy(const spi_texts_t& texts, py::dict& d)
+{
+  d["short_name"] = texts.shortName;
+  d["medium_name"] = texts.mediumName;
+  d["long_name"] = texts.longName;
+  d["short_description"] = texts.shortDescription;
+  d["long_description"] = texts.longDescription;
+}
+
+static py::list spiMultimediaToPy(const std::vector<spi_multimedia_t>& multimedia)
+{
+  py::list list;
+  for (const auto& media : multimedia) {
+    py::dict d;
+    d["url"] = media.url;
+    d["mime_value"] = media.mimeValue;
+    d["type"] = media.type;
+    d["width"] = media.width;
+    d["height"] = media.height;
+    list.append(d);
+  }
+  return list;
+}
+
+static py::list spiGenresToPy(const std::vector<spi_genre_t>& genres)
+{
+  py::list list;
+  for (const auto& genre : genres) {
+    py::dict d;
+    d["href"] = genre.href;
+    d["type"] = genre.type;
+    list.append(d);
+  }
+  return list;
+}
+
+static py::dict spiServiceInformationToPy(const spi_service_information_t& info)
+{
+  py::dict result;
+  result["version"] = info.version;
+  result["ensemble"] = spiBearerToPy(info.ensemble);
+  py::dict ensembleTexts;
+  spiTextsToPy(info.ensembleTexts, ensembleTexts);
+  result["ensemble_names"] = ensembleTexts;
+  py::list services;
+  for (const auto& service : info.services) {
+    py::dict d;
+    py::list bearers;
+    for (const auto& bearer : service.bearers)
+      bearers.append(spiBearerToPy(bearer));
+    d["bearers"] = bearers;
+    spiTextsToPy(service.texts, d);
+    d["multimedia"] = spiMultimediaToPy(service.multimedia);
+    d["genres"] = spiGenresToPy(service.genres);
+    services.append(d);
+  }
+  result["services"] = services;
+  return result;
+}
+
+static py::dict spiScheduleToPy(const spi_schedule_t& schedule)
+{
+  py::dict result;
+  result["version"] = schedule.version;
+  result["scope_start"] = schedule.scopeStart;
+  result["scope_end"] = schedule.scopeEnd;
+  result["service"] = spiBearerToPy(schedule.service);
+  py::list programmes;
+  for (const auto& programme : schedule.programmes) {
+    py::dict d;
+    d["short_id"] = programme.shortId;
+    d["id"] = programme.id;
+    spiTextsToPy(programme.texts, d);
+    d["start"] = programme.startTime;
+    d["local_time_offset"] = programme.localTimeOffset;
+    d["duration"] = programme.duration;
+    d["on_air"] = programme.onAir;
+    d["recommended"] = programme.recommended;
+    d["multimedia"] = spiMultimediaToPy(programme.multimedia);
+    d["genres"] = spiGenresToPy(programme.genres);
+    programmes.append(d);
+  }
+  result["programmes"] = programmes;
+  return result;
+}
+
+// Decodes a SPI object (MOT ContentType 7). Returns None for other or invalid objects and for "advanced" profile objects.
+// scopeId: MOT parameter ScopeID (bearer of the service for PI objects), may be empty
+static py::object decodeSpi(const std::vector<uint8_t>& data, int contentSubType, const std::vector<uint8_t>& scopeId)
+{
+  SpiDecoder decoder;
+  if (contentSubType == SPI_SUB_TYPE_SI) {
+    spi_service_information_t info;
+    if (decoder.decodeServiceInformation(data, info))
+      return spiServiceInformationToPy(info);
+  }
+  else if (contentSubType == SPI_SUB_TYPE_PI) {
+    spi_schedule_t schedule;
+    if (decoder.decodeSchedule(data, schedule)) {
+      if (!schedule.service.valid && !scopeId.empty())
+        SpiDecoder::decodeBearer(scopeId.data(), scopeId.size(), schedule.service);
+      return spiScheduleToPy(schedule);
+    }
+  }
+  return py::none();
+}
+
 class ServiceEventHandler : public ProgrammeHandlerInterface {
 protected:
   py::object statsLogger;
@@ -66,6 +190,13 @@ protected:
   int rsCorrectedBytes = 0;
   int aacFrames = 0;
   int aacErrors = 0;
+  // packet mode data
+  bool packetData = false;
+public:
+  // the service is a SPI (EPG) data carousel: its SPI objects are decoded
+  std::atomic<bool> spiService{false};
+protected:
+  packet_stats_t packetStats;
 
   // must be called with statsMutex held. Returns an empty string if not due yet.
   std::string takeStatsIfDue()
@@ -75,8 +206,16 @@ protected:
       return {};
 
     std::ostringstream text;
-    text << serviceInfo << ": logical frames " << logicalFrames
-         << ", AU CRC errors " << auErrors;
+    text << serviceInfo << ": logical frames " << logicalFrames;
+    if (packetData)
+      text << ", packets " << packetStats.packets << " (CRC errors " << packetStats.crcErrors
+           << ", FEC packets " << packetStats.fecPackets << ", own " << packetStats.ownPackets
+           << "), FEC sets " << packetStats.fecSets << " (corrected bytes " << packetStats.rsCorrectedBytes
+           << ", uncorrectable rows " << packetStats.rsUncorrectable
+           << "), data groups " << packetStats.dataGroups << " (CRC errors " << packetStats.dataGroupCrcErrors
+           << ", incomplete " << packetStats.dataGroupsLost << ")";
+    else
+      text << ", AU CRC errors " << auErrors;
     // For DAB+, there is one RS check per superframe once in sync,
     // but one per logical frame while searching for the superframe sync
     if (rsChecks)
@@ -90,6 +229,7 @@ protected:
     logicalFrames = auErrors = 0;
     rsChecks = rsUncorrectable = rsCorrectedBytes = 0;
     aacFrames = aacErrors = 0;
+    packetStats = packet_stats_t();
     return text.str();
   }
 
@@ -129,6 +269,30 @@ public:
   }
 
   virtual void onNewAudio(std::vector<int16_t>&& audioData, int sampleRate, const std::string& mode) override {}
+
+  // packet mode data: called once per logical frame (24 ms)
+  virtual void onPacketStats(const packet_stats_t& stats) override
+  {
+    std::string text;
+    {
+      std::lock_guard<std::mutex> lock(statsMutex);
+      packetData = true;
+      logicalFrames++;
+      packetStats.packets += stats.packets;
+      packetStats.crcErrors += stats.crcErrors;
+      packetStats.fecPackets += stats.fecPackets;
+      packetStats.fecSets += stats.fecSets;
+      packetStats.rsCorrectedBytes += stats.rsCorrectedBytes;
+      packetStats.rsUncorrectable += stats.rsUncorrectable;
+      packetStats.ownPackets += stats.ownPackets;
+      packetStats.dataGroups += stats.dataGroups;
+      packetStats.dataGroupCrcErrors += stats.dataGroupCrcErrors;
+      packetStats.dataGroupsLost += stats.dataGroupsLost;
+      text = takeStatsIfDue();
+    }
+    if (!text.empty())
+      logStats(statsLogger, text);
+  }
 
   virtual void onRsErrors(bool uncorrectedErrors, int numCorrectedErrors) override
   {
@@ -228,7 +392,41 @@ public:
     py::gil_scoped_acquire acquire;
     py::bytes data((const char*)mot_file.data.data(), mot_file.data.size());
     RUN_IN_ASYNC(ServiceEventHandler, "on_mot", data, mime_type, mot_file.content_name);
-  }  
+  }
+
+  virtual void onMOTObject(const mot_object_t& object) override
+  {
+    py::gil_scoped_acquire acquire;
+    if (spiService && object.contentType == SPI_CONTENT_TYPE) {
+      std::vector<uint8_t> scopeId;
+      for (const auto& parameter : object.parameters) {
+        // "advanced" profile objects are not decoded (TS 102 371, clause 6.4.3)
+        if (parameter.first == SPI_PARAM_PROFILE_SUBSET)
+          return;
+        if (parameter.first == SPI_PARAM_SCOPE_ID)
+          scopeId = parameter.second;
+      }
+      py::object decoded = decodeSpi(object.data, object.contentSubType, scopeId);
+      if (decoded.is_none()) {
+        logStats(statsLogger, serviceInfo + ": invalid SPI object " + object.contentName);
+        return;
+      }
+      if (object.contentSubType == SPI_SUB_TYPE_SI) {
+        RUN_IN_ASYNC(ServiceEventHandler, "on_spi_service_information", decoded);
+      }
+      else {
+        RUN_IN_ASYNC(ServiceEventHandler, "on_spi_schedule", decoded);
+      }
+      return;
+    }
+    py::bytes data((const char*)object.data.data(), object.data.size());
+    // header extension parameters: ParamId -> DataField (for repeated parameters the last one)
+    py::dict parameters;
+    for (const auto& parameter : object.parameters)
+      parameters[py::int_(parameter.first)] = py::bytes((const char*)parameter.second.data(), parameter.second.size());
+    RUN_IN_ASYNC(ServiceEventHandler, "on_mot_object", data, object.contentType, object.contentSubType,
+                 object.contentName, object.transportId, parameters);
+  }
 };
 
 class NullRadioController : public RadioControllerInterface {
@@ -537,7 +735,18 @@ class DabDevice {
                << (sc.audioType() == AudioServiceComponentType::DABPlus ? "DAB+" : "DAB");
           break;
         }
+        if (RadioReceiver::isDecodablePacketData(sc)) {
+          const Subchannel sub = rx->getSubchannel(sc);
+          info << " subchannel " << sub.subChId << ", " << sub.bitrate() << " kbit/s, "
+               << sub.protection() << ", packet data, address " << sc.packetAddress
+               << ", DSCTy " << sc.DSCTy << ", FEC " << (sub.fecScheme == 1 ? "signalled" : "not signalled");
+          break;
+        }
       }
+      const auto userApplications = rx->getUserApplications(sId, 0);
+      handler.spiService = std::find(userApplications.begin(), userApplications.end(), UA_TYPE_SPI) != userApplications.end();
+      if (handler.spiService)
+        info << ", SPI";
       handler.setServiceInfo(info.str());
       handler.enableUntouchedStream(!decodeAudio);
 
@@ -567,6 +776,15 @@ class DabDevice {
         return srv.serviceLabel.utf8_label();
       else
         return std::nullopt;
+    }
+
+    // user application types (FIG 0/13) of the primary component of a service, eg 0x7 for SPI (EPG)
+    virtual std::vector<uint16_t> get_user_applications(uint32_t sId)
+    {
+      if (!rx)
+        return {};
+      py::gil_scoped_release release;
+      return rx->getUserApplications(sId, 0);
     }
 
     virtual bool is_audio_service(uint32_t sId)
@@ -652,10 +870,17 @@ PYBIND11_MODULE(welle_io, m)
      .def("unsubscribe_service", &DabDevice::unsubscribe_service)
      .def("get_service_name", &DabDevice::get_service_name)
      .def("is_audio_service", &DabDevice::is_audio_service)
+     .def("get_user_applications", &DabDevice::get_user_applications)
      .def_readonly("device_name", &DabDevice::deviceName)
      .def_readonly("gain", &DabDevice::gain)
      .def_property_readonly("lock", &DabDevice::getLock);
 
   m.def("all_channel_names", &all_channel_names);
+  // decodes a SPI object (MOT ContentSubType 0: service information, 1: programme information). For tests
+  m.def("decode_spi", [](const py::bytes& data, int contentSubType, const py::bytes& scopeId) {
+          const std::string d(data), s(scopeId);
+          return decodeSpi(std::vector<uint8_t>(d.begin(), d.end()), contentSubType,
+                           std::vector<uint8_t>(s.begin(), s.end()));
+        }, py::arg("data"), py::arg("content_sub_type"), py::arg("scope_id") = py::bytes());
 
 }

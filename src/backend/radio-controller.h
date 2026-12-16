@@ -74,6 +74,31 @@ struct mot_file_t {
     std::string category_title;
 };
 
+/* Object of an MOT data carousel (MOT directory mode, ETSI EN 301 234) */
+struct mot_object_t {
+    std::vector<uint8_t> data;
+    uint16_t transportId = 0;
+    int contentType = 0;
+    int contentSubType = 0;
+    std::string contentName;    // UTF-8
+    // all parameters of the header extension (ParamId, DataField), in order of their occurrence
+    std::vector<std::pair<int, std::vector<uint8_t>>> parameters;
+};
+
+/* Packet mode statistics (counts) */
+struct packet_stats_t {
+    int packets = 0;            // all packets of the sub-channel, except FEC packets
+    int crcErrors = 0;          // packets with invalid CRC
+    int fecPackets = 0;         // FEC packets (address 1022)
+    int fecSets = 0;            // Application Data Packet Sets corrected with FEC (RS decoding)
+    int rsCorrectedBytes = 0;   // bytes corrected by the RS decoding
+    int rsUncorrectable = 0;    // rows of the FEC frame with too many errors to correct
+    int ownPackets = 0;         // valid packets of the selected packet address
+    int dataGroups = 0;         // complete MSC data groups with valid CRC
+    int dataGroupCrcErrors = 0; // complete MSC data groups with invalid CRC
+    int dataGroupsLost = 0;     // incomplete MSC data groups (missing packets)
+};
+
 enum class message_level_t { Information, Error };
 
 /* Definition of the interface all radio controllers must implement.
@@ -169,6 +194,13 @@ class ProgrammeHandlerInterface: public UntouchedStreamConsumer {
          * and effective X-PAD length.
          */
         virtual void onPADLengthError(size_t announced_xpad_len, size_t xpad_len) = 0;
+
+        /* (packet mode data only) Statistics of one logical frame (24 ms) */
+        virtual void onPacketStats(const packet_stats_t& stats) { (void)stats; }
+
+        /* (packet mode MOT data carousel only) A completely received object.
+         * Called once per object version (TransportId). */
+        virtual void onMOTObject(const mot_object_t& object) { (void)object; }
 };
 
 enum class DeviceParam {

@@ -39,6 +39,16 @@ class ServiceEventPass():
   async def on_mot(self, data: bytes, mime_type: str, name: str) -> None:
     pass
 
+  async def on_mot_object(self, data: bytes, content_type: int, content_sub_type: int,
+                          content_name: str, transport_id: int, parameters: dict[int, bytes]) -> None:
+    pass
+
+  async def on_spi_service_information(self, info: dict) -> None:
+    pass
+
+  async def on_spi_schedule(self, schedule: dict) -> None:
+    pass
+
 class ChannelEventPass():
   async def on_snr(self, snr: float) -> None:
     pass

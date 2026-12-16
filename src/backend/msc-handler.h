@@ -58,6 +58,13 @@ class MscHandler
                 const Subchannel& sub,
                 bool decodeAudio);
 
+        // packet mode data: decodes the MSC data groups of the packet address
+        bool addPacketSubchannel(
+                ProgrammeHandlerInterface& handler,
+                const Subchannel& sub,
+                uint16_t packetAddress,
+                int16_t dscty);
+
         bool removeSubchannel(const Subchannel& sub);
 
     private:

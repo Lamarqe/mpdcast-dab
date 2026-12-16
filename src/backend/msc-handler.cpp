@@ -26,6 +26,7 @@
 #include "msc-handler.h"
 #include "dab-virtual.h"
 #include "dab-audio.h"
+#include "packet_decoder.h"
 
 //  Interface program for processing the MSC.
 //  Merely a dispatcher for the selected service
@@ -85,18 +86,34 @@ bool MscHandler::addSubchannel(
                 dumpFileName,
                 decodeAudio);
 
-     /* TODO dealing with data
-      s.dabHandler = std::make_shared<DabData>(radioInterface,
-                                  new_DSCTy,
-                                  new_packetAddress,
-                                  subChannel.length * CUSize,
-                                  subChannel.bitrate(),
-                                  subChannel.shortForm,
-                                  subChannel.protLevel,
-                                  new_DGflag,
-                                  new_FEC_scheme,
-                                  show_crcErrors);
-      */
+    streams.push_back(std::move(s));
+
+    work_to_be_done = true;
+    return true;
+}
+
+bool MscHandler::addPacketSubchannel(
+        ProgrammeHandlerInterface& handler,
+        const Subchannel& sub,
+        uint16_t packetAddress,
+        int16_t dscty)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+
+    // check not already in list
+    for (const auto& stream : streams) {
+        if (stream.subCh.subChId == sub.subChId) {
+            // another packet address of the same sub-channel is not supported yet
+            return true;
+        }
+    }
+
+    SelectedStream s(handler, AudioServiceComponentType::Unknown, "", sub);
+    s.dabHandler = std::make_shared<DabAudio>(
+                sub.length * CUSize,
+                sub.bitrate(),
+                sub.protectionSettings,
+                std::make_unique<PacketDecoder>(handler, sub.bitrate(), packetAddress, dscty));
 
     streams.push_back(std::move(s));
 

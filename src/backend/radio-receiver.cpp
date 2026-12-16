@@ -114,7 +114,7 @@ bool RadioReceiver::removeServiceToDecode(const Service& s)
 {
     const auto comps = ficHandler.fibProcessor.getComponents(s);
     for (const auto& sc : comps) {
-        if (sc.transportMode() == TransportMode::Audio) {
+        if (sc.transportMode() == TransportMode::Audio or isDecodablePacketData(sc)) {
             const auto& subch = ficHandler.fibProcessor.getSubchannel(sc);
             if (subch.valid()) {
                 return mscHandler.removeSubchannel(subch);
@@ -144,9 +144,29 @@ bool RadioReceiver::playProgramme(ProgrammeHandlerInterface& handler,
                 }
             }
         }
+        else if (isDecodablePacketData(sc)) {
+            const auto& subch = ficHandler.fibProcessor.getSubchannel(sc);
+
+            if (subch.valid()) {
+                if (unique) {
+                    mscHandler.stopProcessing();
+                }
+                mscHandler.addPacketSubchannel(handler, subch, sc.packetAddress, sc.DSCTy);
+                return true;
+            }
+        }
     }
 
     return false;
+}
+
+bool RadioReceiver::isDecodablePacketData(const ServiceComponent& sc)
+{
+    // The sub-channel and the packet address are signalled with FIG 0/3. Address 0 is padding (not yet received).
+    // Only packet data in MSC data groups (DG flag 0) is supported
+    return sc.transportMode() == TransportMode::PacketData and
+           sc.packetAddress != 0 and
+           sc.DGflag == 0;
 }
 
 uint16_t RadioReceiver::getEnsembleId(void) const
@@ -194,6 +214,11 @@ bool RadioReceiver::serviceHasAudioComponent(const Service& s) const
 Subchannel RadioReceiver::getSubchannel(const ServiceComponent& sc) const
 {
     return ficHandler.fibProcessor.getSubchannel(sc);
+}
+
+std::vector<uint16_t> RadioReceiver::getUserApplications(uint32_t sId, uint8_t scids) const
+{
+    return ficHandler.fibProcessor.getUserApplications(sId, scids);
 }
 
 DABParams& RadioReceiver::getParams()
