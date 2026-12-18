@@ -17,12 +17,19 @@
 import asyncio
 import logging
 import dataclasses
+import typing
 
 from .service_controller import ServiceController
 from .dab_callbacks import ChannelEventPass
 from .welle_io import DabDevice, ChannelEventHandler
 
 logger = logging.getLogger(__name__)
+
+class EpgReception(typing.Protocol):
+  """EPG grabber, as seen by the radio controller"""
+  async def preempt(self) -> None: ...
+  def start_passive(self, channel: str) -> None: ...
+  def stop_passive(self) -> None: ...
 
 class RadioController(ChannelEventHandler, ChannelEventPass):
 
@@ -39,9 +46,11 @@ class RadioController(ChannelEventHandler, ChannelEventPass):
   SERVICE_DISCOVERY_TIMEOUT = 10
   CHANNEL_RESET_DELAY       = 5
 
-  def __init__(self, device: DabDevice) -> None:
+  def __init__(self, device: DabDevice, epg: EpgReception | None = None) -> None:
     ChannelEventHandler.__init__(self)
     self._dab_device:         DabDevice                          = device
+    # playback has priority over an EPG grab; during playback, the EPG of the channel is received passively
+    self._epg:                EpgReception | None                = epg
     self._services:           dict[int, RadioController.Service] = {}
     self._channel:            RadioController.ChannelData        = self.ChannelData()
     self._channel_reset_task: asyncio.Task | None                = None
@@ -83,11 +92,11 @@ class RadioController(ChannelEventHandler, ChannelEventPass):
   # returns controller in case the subscription suceeded, otherwise None
   async def subscribe_service(self, channel: str, service_name: str) -> ServiceController | None:
     async with self._subscription_lock:
-      if not self._tune_channel(channel):
+      if not await self._tune_channel(channel):
         return None
       return await self._subscribe_for_service_in_current_channel(service_name)
 
-  def _tune_channel(self, channel: str) -> bool:
+  async def _tune_channel(self, channel: str) -> bool:
     # first check, if there is a delayed channel reset pending
     if self._channel_reset_task:
       # we have an active channel, check if we can reuse it
@@ -106,6 +115,8 @@ class RadioController(ChannelEventHandler, ChannelEventPass):
       # nothing to do for us here
       return True
     # There is no active channel. tune the device to the channel
+    if self._epg:
+      await self._epg.preempt()
     if not self._dab_device.lock.acquire(blocking=False):
       logger.error('DAB device is locked. No playback possible.')
       return False
@@ -115,6 +126,8 @@ class RadioController(ChannelEventHandler, ChannelEventPass):
       return False
     # success!
     self._channel.name = channel
+    if self._epg:
+      self._epg.start_passive(channel)
     return True
 
   async def _subscribe_for_service_in_current_channel(self, service_name: str) -> ServiceController | None:
@@ -199,6 +212,8 @@ class RadioController(ChannelEventHandler, ChannelEventPass):
 
   def _reset_channel(self) -> None:
     assert not next((srv for srv in self._services.values() if srv.controller is not None), None)
+    if self._epg:
+      self._epg.stop_passive()
     self._dab_device.reset_channel()
     self._channel.name = ''
     self._services.clear()

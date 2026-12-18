@@ -22,6 +22,7 @@ import sys
 import signal
 import asyncio
 import argparse
+import datetime
 import logging
 import types
 from typing import Any
@@ -77,6 +78,9 @@ def get_args() -> dict[str, Any]:
   parser.add_argument('--mpd-host', help= 'Host / IP of the MPD server.', default='localhost')
   parser.add_argument('--disable-dabserver', help= 'Disable DAB server functionality', action='store_true')
   parser.add_argument('--disable-mpdcast', help= 'Disable MPD Cast functionality', action='store_true')
+  parser.add_argument('--epg-time', help= 'Daily time of the DAB EPG reception (HH:MM, local time).',
+                      type=datetime.time.fromisoformat, default='03:00')
+  parser.add_argument('--disable-epg', help= 'Disable the reception of the DAB EPG', action='store_true')
   parser.add_argument('-v', '--verbose', help= 'Enable verbose output', action='store_true')
   return vars(parser.parse_args())
 
@@ -104,7 +108,7 @@ def prepare_dab(options: dict[str, Any], web_app: web.Application, prefix: str) 
     logger.warning('Failed to load DAB+ library')
     logger.warning(str(WELLIO_IMPORT_ERROR))
     return None
-  dab_server = DabServer()
+  dab_server = DabServer(epg_time=None if options['disable_epg'] else options['epg_time'])
   if not dab_server.initialize():
     return None
   web_app.add_routes(dab_server.get_routes(prefix))
@@ -148,6 +152,8 @@ def main(run_from_local: bool = False) -> None:
 
   if mpd_caster:
     loop.run_until_complete(mpd_caster.start())
+  if dab_server:
+    loop.run_until_complete(dab_server.start())
 
   logger.info('Succesfully initialized MpdCast DAB')
   # prepare the main loop

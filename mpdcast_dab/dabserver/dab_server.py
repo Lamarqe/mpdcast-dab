@@ -15,15 +15,20 @@
 """DAB Web request processing module."""
 
 import asyncio
+import datetime
 import json
 import logging
 import pathlib
+import re
+import time
 import typing
 from aiohttp import web
 
 
 from .radio_controller import RadioController
-from .dab_scanner import DabScanner
+from .dab_scanner import DabScanner, default_state_dir
+from .epg_grabber import EpgGrabber
+from .epg_store import EpgStore
 from .service_controller import UnsubscribedError, TsEncoderError, ServiceController, TS_ENCODER_AVAILABLE
 from .welle_io import DabDevice
 from .icy_metadata import IcyMetadataInserter
@@ -39,9 +44,13 @@ def picon_file_name(channel_name: str, station_name: str) -> str:
 
 class DabServer():
 
-  def __init__(self, decode: bool = True) -> None:
+  def __init__(self, decode: bool = True, epg_time: datetime.time | None = None) -> None:
+    """epg_time: daily time of the EPG grab, None disables the EPG"""
     self._radio_controller_obj: RadioController | None = None
     self._scanner_obj:          DabScanner      | None = None
+    self._epg_time:             datetime.time   | None = epg_time
+    self._epg_store:            EpgStore        | None = None
+    self._epg_grabber:          EpgGrabber      | None = None
     self._shutdown_in_progress: bool                   = False
     self._dab_device:           DabDevice              = DabDevice(decode_audio = decode)
     self._audio_mimetype:       str                    = 'wav' if decode else 'aac'
@@ -57,13 +66,23 @@ class DabServer():
       raise web.HTTPServiceUnavailable()
     return self._scanner_obj
 
+  def _epg(self) -> tuple[EpgStore, EpgGrabber]:
+    if not self._epg_store or not self._epg_grabber:
+      raise web.HTTPNotFound(text='EPG disabled')
+    return self._epg_store, self._epg_grabber
+
   def initialize(self) -> bool:
     if not self._dab_device.initialize():
       logger.warning('No DAB device available. DAB server will be disabled.')
       return False
 
-    self._radio_controller_obj = RadioController(self._dab_device)
-    self._scanner_obj          = DabScanner(self._dab_device)
+    if self._epg_time:
+      self._epg_store   = EpgStore(default_state_dir())
+      self._epg_grabber = EpgGrabber(self._dab_device, self._epg_store,
+                                     lambda: self._scanner().spi_services, self._epg_time)
+    self._radio_controller_obj = RadioController(self._dab_device, self._epg_grabber)
+    self._scanner_obj          = DabScanner(self._dab_device,
+                                            preempt=self._epg_grabber.preempt if self._epg_grabber else None)
     if not TS_ENCODER_AVAILABLE:
       logger.warning('DAB+ library was built without MPEG-TS encoder. Streams with embedded metadata are disabled.')
     return True
@@ -79,6 +98,10 @@ class DabServer():
             web.post('/stop_scan', self.stop_scan),
             web.post('/save_scan', self.save_scan),
             web.get(r'/logo/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_logo),
+            web.get('/epg', self.get_epg),
+            web.get('/epg/status', self.get_epg_status),
+            web.post('/epg/grab', self.start_epg_grab),
+            web.get(r'/epg/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_epg_station),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}.ts', self.get_ts_stream),
             web.get(r'/stream/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_audio),
             web.get(r'/image/current/{channel:[0-9]{1,2}[A-Z]}/{service:.+}', self.get_current_image),
@@ -108,22 +131,100 @@ class DabServer():
     resp = self._scanner().status()
     return web.Response(body = json.dumps(resp), content_type = 'application/json')
 
-  def _logo_file(self, channel: str, service: str) -> pathlib.Path:
-    return self._picons_dir / picon_file_name(channel, service)
+  def _logo_file(self, channel: str, service: str, size: int = 0) -> pathlib.Path | None:
+    """
+    The logo received with the EPG, otherwise the picon. Of the EPG logos, the smallest square one
+    of at least the size (pixels), otherwise (also without size) the largest one.
+    """
+    station = self._scanner().find_station(channel, service)
+    if station and self._epg_store:
+      logos = []
+      for path in self._epg_store.logo_files(station['sid']):
+        match = re.fullmatch(r'[0-9a-f]+_(\d+)x(\d+)\.\w+', path.name)
+        if match:
+          width, height = int(match.group(1)), int(match.group(2))
+          logos.append((width == height, min(width, height), path))
+      if logos:
+        squares = sorted(logo for logo in logos if logo[0]) or sorted(logos)
+        if size <= 0:
+          return squares[-1][2]
+        return next((logo[2] for logo in squares if logo[1] >= size), squares[-1][2])
+    picon = self._picons_dir / picon_file_name(channel, service)
+    return picon if picon.is_file() else None
 
   async def get_stations(self, request: web.Request) -> web.Response:
-    resp = [{**station, 'logo': self._logo_file(station['channel'], station['name']).is_file()}
+    resp = [{**station, 'logo': self._logo_file(station['channel'], station['name']) is not None}
             for station in self._scanner().get_stations()]
     return web.Response(body = json.dumps(resp), content_type = 'application/json')
 
   async def get_logo(self, request: web.Request) -> web.FileResponse:
-    logo = self._logo_file(request.match_info['channel'], request.match_info['service'])
-    if not logo.is_file():
+    try:
+      size = int(request.query.get('size', '0'))
+    except ValueError as exc:
+      raise web.HTTPBadRequest(text='invalid size') from exc
+    logo = self._logo_file(request.match_info['channel'], request.match_info['service'], size)
+    if not logo:
       raise web.HTTPNotFound()
     return web.FileResponse(logo)
 
+  # --- EPG ---
+
+  # longest time range of an EPG request
+  MAX_EPG_RANGE = 9 * 24 * 3600
+
+  async def get_epg(self, request: web.Request) -> web.Response:
+    """All stations with their programmes in the time range (from, to: seconds since 1970)"""
+    store, _ = self._epg()
+    try:
+      start = float(request.query.get('from', time.time()))
+      end = float(request.query.get('to', start + 24 * 3600))
+    except ValueError as exc:
+      raise web.HTTPBadRequest(text='invalid time range') from exc
+    if not start < end <= start + self.MAX_EPG_RANGE:
+      raise web.HTTPBadRequest(text='invalid time range')
+    # One entry per service: a service may be broadcast in several ensembles (eg regional ones).
+    # It is played from the first of its channels (in the order of the scan)
+    stations: dict[int, dict[str, typing.Any]] = {}
+    for station in self._scanner().get_stations():
+      if station['sid'] in stations:
+        stations[station['sid']]['channels'].append(station['channel'])
+        continue
+      stations[station['sid']] = {**station, 'channels': [station['channel']],
+                                  'logo': self._logo_file(station['channel'], station['name']) is not None,
+                                  'programmes': store.programmes_between(station['sid'], start, end)}
+    return web.json_response({'from': start, 'to': end, 'stations': list(stations.values())})
+
+  async def get_epg_station(self, request: web.Request) -> web.Response:
+    """Current and next programme of a station"""
+    store, _ = self._epg()
+    station = self._scanner().find_station(request.match_info['channel'], request.match_info['service'])
+    if not station:
+      raise web.HTTPNotFound()
+    now = time.time()
+    current = store.current_programme(station['sid'], now)
+    upcoming = store.programmes_between(station['sid'], now, now + self.MAX_EPG_RANGE)
+    following = next((programme for programme in upcoming if programme['start'] > now), None)
+    return web.json_response({'current': current, 'next': following})
+
+  async def get_epg_status(self, request: web.Request) -> web.Response:
+    _, grabber = self._epg()
+    return web.json_response(grabber.state())
+
+  async def start_epg_grab(self, request: web.Request) -> web.Response:
+    """Grab all ensembles, or the ones given as query parameter channel (eg /epg/grab?channel=5C)"""
+    _, grabber = self._epg()
+    channels = request.query.getall('channel', [])
+    grabber.request_grab(channels or None)
+    return web.json_response(grabber.state())
+
+  async def start(self) -> None:
+    if self._epg_grabber:
+      self._epg_grabber.start()
+
   async def stop(self) -> None:
     self._shutdown_in_progress = True
+    if self._epg_grabber:
+      await self._epg_grabber.stop()
     self._radio_controller().stop()
     await self._scanner().stop()
     self._dab_device.reset_channel()

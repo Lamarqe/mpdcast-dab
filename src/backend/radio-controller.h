@@ -85,6 +85,18 @@ struct mot_object_t {
     std::vector<std::pair<int, std::vector<uint8_t>>> parameters;
 };
 
+/* Reception state of an MOT data carousel (MOT directory mode) */
+struct mot_carousel_state_t {
+    int directoryTransportId = -1;
+    size_t objects = 0;         // objects of the current MOT directory
+    size_t received = 0;        // of these, completely received objects
+    size_t failed = 0;          // of these, objects whose received body did not match the directory
+    // ContentNames of the objects not received yet (only if there are at most MAX_MISSING_NAMES)
+    std::vector<std::string> missing;
+    static const size_t MAX_MISSING_NAMES = 50;
+    unsigned carouselPeriod = 0; // maximum time of a carousel cycle in seconds, 0: undefined
+};
+
 /* Packet mode statistics (counts) */
 struct packet_stats_t {
     int packets = 0;            // all packets of the sub-channel, except FEC packets
@@ -201,6 +213,9 @@ class ProgrammeHandlerInterface: public UntouchedStreamConsumer {
         /* (packet mode MOT data carousel only) A completely received object.
          * Called once per object version (TransportId). */
         virtual void onMOTObject(const mot_object_t& object) { (void)object; }
+
+        /* (packet mode MOT data carousel only) New MOT directory or a further object received */
+        virtual void onMOTCarouselState(const mot_carousel_state_t& state) { (void)state; }
 };
 
 enum class DeviceParam {

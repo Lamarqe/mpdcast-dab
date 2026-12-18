@@ -22,9 +22,11 @@ class FakeDevice:
   Tuning to a channel reports the signal presence, its ensemble label and its services.
   """
 
-  def __init__(self, channels):
+  def __init__(self, channels, spi_services=None):
     # channel -> (ensemble label, {service id: name})
     self.channels = channels
+    # data services with the SPI user application (0x7)
+    self.spi_services = spi_services or set()
     self.lock = threading.Lock()
     self.channel = ''
     self._tasks = set()
@@ -47,6 +49,8 @@ class FakeDevice:
     await handler.on_set_ensemble_label(ensemble)
     for service_id in services:
       await handler.on_service_detected(service_id)
+    for service_id in self.spi_services:
+      await handler.on_service_detected(service_id)
 
   def reset_channel(self):
     self.channel = ''
@@ -55,7 +59,10 @@ class FakeDevice:
     return self.channel
 
   def is_audio_service(self, service_id):
-    return True
+    return service_id not in self.spi_services
+
+  def get_user_applications(self, service_id):
+    return [0x7] if service_id in self.spi_services else [0x2]
 
   def get_service_name(self, service_id):
     for _, services in self.channels.values():
@@ -72,8 +79,8 @@ def fast_scan(monkeypatch):
   monkeypatch.setattr(dab_scanner, 'all_channel_names', lambda: CHANNELS)
 
 
-def create_scanner(tmp_path, channels=None):
-  return DabScanner(FakeDevice(channels or {}), state_dir=tmp_path)
+def create_scanner(tmp_path, channels=None, spi_services=None):
+  return DabScanner(FakeDevice(channels or {}, spi_services), state_dir=tmp_path)
 
 
 async def scan(scanner):
@@ -83,9 +90,9 @@ async def scan(scanner):
 
 DEFAULT_CHANNELS = {'5C':  ('DR Deutschland ', {1: 'Dlf', 2: 'Dlf Kultur'}),
                     '11D': ('BR Bayern', {3: 'BAYERN 1 Nby/Opf'})}
-DEFAULT_STATIONS = [{'channel': '5C',  'name': 'Dlf',              'ensemble': 'DR Deutschland'},
-                    {'channel': '5C',  'name': 'Dlf Kultur',       'ensemble': 'DR Deutschland'},
-                    {'channel': '11D', 'name': 'BAYERN 1 Nby/Opf', 'ensemble': 'BR Bayern'}]
+DEFAULT_STATIONS = [{'channel': '5C',  'name': 'Dlf',              'ensemble': 'DR Deutschland', 'sid': 1},
+                    {'channel': '5C',  'name': 'Dlf Kultur',       'ensemble': 'DR Deutschland', 'sid': 2},
+                    {'channel': '11D', 'name': 'BAYERN 1 Nby/Opf', 'ensemble': 'BR Bayern',      'sid': 3}]
 
 
 async def test_scan_does_not_save(tmp_path):
@@ -107,8 +114,9 @@ async def test_save(tmp_path):
   assert status['scanner_status'] == 'Saved 3 radio services. They are loaded on the next start.'
   assert not status['save_ready']
   data = json.loads((tmp_path / 'dab_scan.json').read_text(encoding='utf-8'))
-  assert data['version'] == 1
+  assert data['version'] == 2
   assert data['stations'] == DEFAULT_STATIONS
+  assert data['spi_services'] == {}
   assert not (tmp_path / 'dab_scan.json.tmp').exists()
 
 
@@ -134,7 +142,7 @@ async def test_new_scan_replaces_the_loaded_stations_until_saved(tmp_path):
   saved = (tmp_path / 'dab_scan.json').read_text(encoding='utf-8')
   scanner = create_scanner(tmp_path, {'5D': ('Antenne DE', {7: 'ROCK ANTENNE'})})
   await scan(scanner)
-  assert scanner.get_stations() == [{'channel': '5D', 'name': 'ROCK ANTENNE', 'ensemble': 'Antenne DE'}]
+  assert scanner.get_stations() == [{'channel': '5D', 'name': 'ROCK ANTENNE', 'ensemble': 'Antenne DE', 'sid': 7}]
   assert scanner.status()['save_ready']
   # the file stays unchanged until the user saves
   assert (tmp_path / 'dab_scan.json').read_text(encoding='utf-8') == saved
@@ -183,8 +191,11 @@ async def test_no_scan_file(tmp_path):
   assert not scanner.status()['download_ready']
 
 
-@pytest.mark.parametrize('content', ['no json', '{}', '{"stations": [1], "scan_time": "2026-12-13T10:00:00+01:00"}',
-                                     '{"stations": [], "scan_time": "yesterday"}'])
+@pytest.mark.parametrize('content', [
+  'no json', '{}',
+  '{"stations": [1], "spi_services": {}, "scan_time": "2026-12-13T10:00:00+01:00"}',
+  '{"stations": [], "spi_services": {}, "scan_time": "yesterday"}',
+  '{"stations": [], "scan_time": "2026-12-13T10:00:00+01:00"}'])
 async def test_invalid_scan_file(tmp_path, caplog, content):
   (tmp_path / 'dab_scan.json').write_text(content, encoding='utf-8')
   scanner = create_scanner(tmp_path)
@@ -193,10 +204,35 @@ async def test_invalid_scan_file(tmp_path, caplog, content):
 
 
 async def test_scan_file_with_unknown_channels(tmp_path):
-  stations = [{'channel': '5C', 'name': 'Dlf'}, {'channel': 'XX', 'name': 'Unknown'}, {'channel': '5D', 'name': ''}]
-  (tmp_path / 'dab_scan.json').write_text(json.dumps({'version': 1, 'scan_time': '2026-12-13T10:00:00+01:00',
-                                                      'stations': stations}), encoding='utf-8')
-  assert create_scanner(tmp_path).get_stations() == [{'channel': '5C', 'name': 'Dlf', 'ensemble': ''}]
+  stations = [{'channel': '5C', 'name': 'Dlf', 'sid': 1}, {'channel': 'XX', 'name': 'Unknown', 'sid': 2},
+              {'channel': '5D', 'name': '', 'sid': 3}]
+  (tmp_path / 'dab_scan.json').write_text(json.dumps({'version': 2, 'scan_time': '2026-12-13T10:00:00+01:00',
+                                                      'stations': stations, 'spi_services': {'XX': [9]}}),
+                                          encoding='utf-8')
+  scanner = create_scanner(tmp_path)
+  assert scanner.get_stations() == [{'channel': '5C', 'name': 'Dlf', 'ensemble': '', 'sid': 1}]
+  assert scanner.spi_services == {}
+
+
+
+async def test_spi_services(tmp_path):
+  # the SPI data service 0xe0d110bc is no station, but is saved as SPI service of its channel
+  scanner = create_scanner(tmp_path, {'5C': ('DR Deutschland', {1: 'Dlf', 0xe0d110bc: 'EPG Deutschland'})},
+                           spi_services={0xe0d110bc})
+  await scan(scanner)
+  assert scanner.get_stations() == [{'channel': '5C', 'name': 'Dlf', 'ensemble': 'DR Deutschland', 'sid': 1}]
+  assert scanner.spi_services == {'5C': [0xe0d110bc]}
+  scanner.save()
+  assert create_scanner(tmp_path).spi_services == {'5C': [0xe0d110bc]}
+
+
+async def test_scan_preempts_the_epg_grab(tmp_path):
+  calls = []
+  async def preempt():
+    calls.append('preempt')
+  scanner = DabScanner(FakeDevice(DEFAULT_CHANNELS), state_dir=tmp_path, preempt=preempt)
+  await scan(scanner)
+  assert calls == ['preempt']
 
 
 async def test_unwritable_state_dir(tmp_path, caplog):

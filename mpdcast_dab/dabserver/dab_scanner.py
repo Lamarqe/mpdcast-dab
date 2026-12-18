@@ -36,11 +36,14 @@ UiStatus = typing.TypedDict('UiStatus', {'scanner_status': str,
                                          'progress': int,
                                          'progress_text': str})
 
-Station = typing.TypedDict('Station', {'channel': str, 'name': str, 'ensemble': str})
+Station = typing.TypedDict('Station', {'channel': str, 'name': str, 'ensemble': str, 'sid': int})
 
 # file with the stations saved by the user, loaded on start
 SCAN_FILE = 'dab_scan.json'
-SCAN_FILE_VERSION = 1
+SCAN_FILE_VERSION = 2
+
+# user application type of the SPI (EPG), signalled with FIG 0/13 (TS 101 756, table 16)
+UA_TYPE_SPI = 0x7
 
 def default_state_dir() -> pathlib.Path:
   """
@@ -58,15 +61,21 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
   # additional time to wait for service labels which were not received yet (eg weak signal)
   SERVICE_LABEL_TIMEOUT = 10
 
-  def __init__(self, device: DabDevice, state_dir: pathlib.Path | None = None) -> None:
+  def __init__(self, device: DabDevice, state_dir: pathlib.Path | None = None,
+               preempt: typing.Callable[[], typing.Awaitable[None]] | None = None) -> None:
     ChannelEventHandler.__init__(self)
     self._dab_device: DabDevice = device
+    # called before the scan takes the device: stops a running EPG grab
+    self._preempt = preempt
     self._is_signal: bool | None = None
     self._scanner_task: asyncio.Task | None = None
     self._all_channel_names = all_channel_names()
     self.scan_results: dict[str, dict[int, dict[str, str]]] = {}
     # ensemble (multiplex) label by channel, eg 'DR Deutschland'. Usually names the operator
     self.ensembles: dict[str, str] = {}
+    # data services (SId) of the running scan by channel, and the SPI (EPG) services among them
+    self._data_services: dict[str, set[int]] = {}
+    self._scanned_spi_services: dict[str, list[int]] = {}
     self.ui_status: UiStatus = {'scanner_status': '&nbsp;', 
                                 'download_ready': False,
                                 'save_ready': False,
@@ -79,12 +88,16 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
 
     # stations of the last scan (or of the scan file). A running scan collects new ones in scan_results
     self.stations: list[Station] = []
+    # SPI (EPG) data services by channel, of the last scan (or of the scan file)
+    self.spi_services: dict[str, list[int]] = {}
     # the stations are those of the scan file (saved or loaded)
     self._saved = False
     self._scan_file = (state_dir or default_state_dir()) / SCAN_FILE
     self._load()
 
   async def start_scan(self) -> dict:
+    if not self._scanner_task and self._preempt:
+      await self._preempt()
     if self._scanner_task:
       self.ui_status['scanner_status']      = 'Scan in progress. No new scan possible.'
     elif not self._dab_device.lock.acquire(blocking=False):
@@ -102,6 +115,10 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
       playlist+= str(stream_url) + '\n'
     return playlist
 
+  def find_station(self, channel: str, name: str) -> Station | None:
+    return next((station for station in self.get_stations()
+                 if station['channel'] == channel and station['name'] == name), None)
+
   def get_stations(self) -> list[Station]:
     """While scanning, the stations found so far. Otherwise the ones of the last scan."""
     if self._scanner_task:
@@ -111,11 +128,11 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
   def _scanned_stations(self) -> list[Station]:
     stations: list[Station] = []
     for channel_name, channel_details in self.scan_results.items():
-      for service_details in channel_details.values():
+      for service_id, service_details in channel_details.items():
         # services without label can not be addressed (the stream URL contains the name)
         if service_details.get('name'):
           stations.append({'channel': channel_name, 'name': service_details['name'],
-                           'ensemble': self.ensembles.get(channel_name, '')})
+                           'ensemble': self.ensembles.get(channel_name, ''), 'sid': service_id})
     return stations
 
   def status(self) -> UiStatus:
@@ -152,6 +169,8 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
     try:
       self.scan_results = {}
       self.ensembles = {}
+      self._data_services = {}
+      self._scanned_spi_services = {}
       self.ui_status['download_ready'] = False
       for channel in self._all_channel_names:
         self.scan_results[channel] = {}
@@ -162,6 +181,7 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
           # wait for service detection
           await asyncio.sleep(DabScanner.SERVICE_DISCOVERY_TIMEOUT)
           await self._collect_service_names(channel)
+          await self._collect_spi_services(channel)
 
         self._dab_device.reset_channel()
     except asyncio.CancelledError:
@@ -176,6 +196,7 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
 
   def _finish_scan(self, result: str) -> None:
     self.stations = self._scanned_stations()
+    self.spi_services = dict(self._scanned_spi_services)
     self._saved = False
     self.ui_status['scanner_status'] = 'Scan ' + result + '. Found ' + str(len(self.stations)) + ' radio services.'
     self.ui_status['download_ready'] = bool(self.stations)
@@ -197,7 +218,8 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
   def _save(self) -> bool:
     data = {'version':   SCAN_FILE_VERSION,
             'scan_time': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
-            'stations':  self.stations}
+            'stations':  self.stations,
+            'spi_services': self.spi_services}
     temp_file = self._scan_file.with_name(self._scan_file.name + '.tmp')
     try:
       self._scan_file.parent.mkdir(parents=True, exist_ok=True)
@@ -215,8 +237,10 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
       data = json.loads(self._scan_file.read_text(encoding='utf-8'))
       stations: list[Station] = [{'channel':  str(station['channel']),
                                   'name':     str(station['name']),
-                                  'ensemble': str(station.get('ensemble', ''))}
+                                  'ensemble': str(station.get('ensemble', '')),
+                                  'sid':      int(station['sid'])}
                                  for station in data['stations']]
+      spi_services = {str(channel): [int(sid) for sid in sids] for channel, sids in data['spi_services'].items()}
       scan_time = datetime.datetime.fromisoformat(data['scan_time'])
     except FileNotFoundError:
       return
@@ -226,6 +250,7 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
     # only stations which can be streamed
     self.stations = [station for station in stations
                      if station['name'] and station['channel'] in self._all_channel_names]
+    self.spi_services = {channel: sids for channel, sids in spi_services.items() if channel in self._all_channel_names}
     logger.info('Loaded %d radio services from %s', len(self.stations), self._scan_file)
     self._saved = True
     if self.stations:
@@ -245,11 +270,30 @@ class DabScanner(ChannelEventHandler, ChannelEventPass):
     missing = sum(1 for details in services.values() if not details.get('name'))
     logger.warning('Channel %s: no label received for %d service(s). They are skipped.', channel, missing)
 
+  async def _collect_spi_services(self, channel: str) -> None:
+    """The SPI (EPG) data services of the channel. The user applications (FIG 0/13) may need some more time."""
+    # audio services may not have been known as such when they were detected (eg SPI in X-PAD of an audio service)
+    data_services = {service_id for service_id in self._data_services.get(channel, set())
+                     if not self._dab_device.is_audio_service(service_id)}
+    user_applications: dict[int, list[int]] = {}
+    for _ in range(DabScanner.SERVICE_LABEL_TIMEOUT + 1):
+      user_applications = {service_id: self._dab_device.get_user_applications(service_id)
+                           for service_id in data_services}
+      if all(user_applications.values()):
+        break
+      await asyncio.sleep(1)
+    spi_services = sorted(service_id for service_id, applications in user_applications.items()
+                          if UA_TYPE_SPI in applications)
+    if spi_services:
+      self._scanned_spi_services[channel] = spi_services
+
   async def on_service_detected(self, service_id: int) -> None:
     current_channel = list(self.scan_results.keys())[-1]
     if not service_id in self.scan_results[current_channel].keys():
       if self._dab_device.is_audio_service(service_id):
         self.scan_results[current_channel][service_id] = {}
+      else:
+        self._data_services.setdefault(current_channel, set()).add(service_id)
 
   async def on_set_ensemble_label(self, label: str) -> None:
     if self.scan_results:

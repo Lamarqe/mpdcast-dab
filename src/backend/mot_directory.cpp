@@ -33,6 +33,8 @@ static const size_t DIRECTORY_CORE_SIZE = 13;
 static const size_t HEADER_CORE_SIZE = 7;
 // limit for the bodies buffered before the (first) MOT directory is received
 static const size_t MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+// directory versions received in parallel
+static const size_t MAX_NEW_DIRECTORIES = 4;
 
 static std::string contentNameToUtf8(const uint8_t* data, size_t length)
 {
@@ -54,9 +56,28 @@ static std::string contentNameToUtf8(const uint8_t* data, size_t length)
     return toUtf8StringUsingCharset(data + 1, (CharacterSet)charset, length - 1);
 }
 
-MOTDirectoryDecoder::MOTDirectoryDecoder(ObjectCallback callback) :
-    callback(std::move(callback))
+MOTDirectoryDecoder::MOTDirectoryDecoder(ObjectCallback callback, CarouselCallback carouselCallback) :
+    callback(std::move(callback)),
+    carouselCallback(std::move(carouselCallback))
 {
+}
+
+void MOTDirectoryDecoder::reportCarouselState()
+{
+    mot_carousel_state_t state;
+    state.directoryTransportId = directoryTransportId;
+    state.objects = headers.size();
+    state.received = delivered.size();
+    state.failed = failed.size();
+    if (headers.size() - delivered.size() <= mot_carousel_state_t::MAX_MISSING_NAMES) {
+        for (const auto& entry : headers) {
+            if (!delivered.count(entry.first)) {
+                state.missing.push_back(entry.second.contentName);
+            }
+        }
+    }
+    state.carouselPeriod = carouselPeriod;
+    carouselCallback(state);
 }
 
 void MOTDirectoryDecoder::handleDataGroup(const std::vector<uint8_t>& dg)
@@ -108,21 +129,22 @@ void MOTDirectoryDecoder::handleDataGroup(const std::vector<uint8_t>& dg)
         if (directoryValid && transportId == directoryTransportId) {
             return;
         }
-        // a new MOT directory replaces the former one (clause 7.2.7.3)
-        if (transportId != directoryTransportId) {
-            directoryTransportId = transportId;
-            directoryEntity.Reset();
+        // A new MOT directory replaces the former one (clause 7.2.7.3). The segments of several directories
+        // are collected separately: their transmissions may alternate
+        if (!newDirectories.count(transportId) && newDirectories.size() >= MAX_NEW_DIRECTORIES) {
+            newDirectories.clear();
         }
-        directoryEntity.AddSeg(segmentNumber, lastSegment, segment, segmentSize);
-        if (directoryEntity.IsFinished()) {
-            if (parseDirectory(directoryEntity.GetData())) {
-                directoryValid = true;
-                dropBodiesNotInDirectory();
+        MOTEntity& entity = newDirectories[transportId];
+        entity.AddSeg(segmentNumber, lastSegment, segment, segmentSize);
+        if (entity.IsFinished()) {
+            const std::vector<uint8_t> directory = entity.GetData();
+            newDirectories.erase(transportId);
+            if (parseDirectory(transportId, directory)) {
+                reportCarouselState();
                 for (const auto& entry : headers) {
                     deliverIfComplete(entry.first);
                 }
             }
-            directoryEntity.Reset();
         }
         return;
     }
@@ -148,7 +170,7 @@ void MOTDirectoryDecoder::handleDataGroup(const std::vector<uint8_t>& dg)
     }
 }
 
-bool MOTDirectoryDecoder::parseDirectory(const std::vector<uint8_t>& d)
+bool MOTDirectoryDecoder::parseDirectory(uint16_t transportId, const std::vector<uint8_t>& d)
 {
     if (d.size() < DIRECTORY_CORE_SIZE) {
         return false;
@@ -172,7 +194,7 @@ bool MOTDirectoryDecoder::parseDirectory(const std::vector<uint8_t>& d)
             std::clog << "MOT directory: truncated entry" << std::endl;
             return false;
         }
-        const uint16_t transportId = (d[offset] << 8) | d[offset + 1];
+        const uint16_t objectTransportId = (d[offset] << 8) | d[offset + 1];
         offset += 2;
         const uint8_t* core = &d[offset];
         const size_t headerSize = ((core[3] & 0x0F) << 9) | (core[4] << 1) | (core[5] >> 7);
@@ -185,23 +207,47 @@ bool MOTDirectoryDecoder::parseDirectory(const std::vector<uint8_t>& d)
             std::clog << "MOT directory: invalid header information" << std::endl;
             return false;
         }
-        newHeaders[transportId] = std::move(header);
+        newHeaders[objectTransportId] = std::move(header);
         offset += headerSize;
     }
 
-    // objects of the former directory, which are still in the carousel, need not be passed on again
+    // An object is the same only if its TransportId and its header information are the same: some carousels
+    // use the TransportIds of the former directory for other objects (against clause 7.2.7.4).
+    // Objects of the former directory which are still in the carousel need not be passed on again.
+    auto unchanged = [&](uint16_t objectTransportId) {
+        const auto oldHeader = headers.find(objectTransportId);
+        const auto newHeader = newHeaders.find(objectTransportId);
+        return directoryValid && oldHeader != headers.end() && newHeader != newHeaders.end() &&
+               oldHeader->second == newHeader->second;
+    };
     std::set<uint16_t> stillDelivered;
-    for (uint16_t transportId : delivered) {
-        if (newHeaders.count(transportId)) {
-            stillDelivered.insert(transportId);
+    for (uint16_t objectTransportId : delivered) {
+        if (unchanged(objectTransportId)) {
+            stillDelivered.insert(objectTransportId);
+        }
+    }
+    // bodies collected for another object with the same TransportId are dropped
+    // (bodies collected before the first directory are kept)
+    for (auto it = bodies.begin(); it != bodies.end();) {
+        const bool keep = newHeaders.count(it->first) && (!directoryValid || unchanged(it->first));
+        if (keep) {
+            ++it;
+        }
+        else {
+            bufferedBytes -= it->second.GetSize();
+            it = bodies.erase(it);
         }
     }
     delivered = std::move(stillDelivered);
+    failed.clear();
     headers = std::move(newHeaders);
+    directoryTransportId = transportId;
+    directoryValid = true;
 
-    const unsigned carouselPeriod = (d[6] << 16) | (d[7] << 8) | d[8];
+    // in tenths of a second, 0: undefined (clause 7.2.3)
+    carouselPeriod = ((d[6] << 16) | (d[7] << 8) | d[8]) / 10;
     std::clog << "MOT directory " << directoryTransportId << ": " << headers.size() << " objects, carousel period "
-              << (carouselPeriod ? std::to_string(carouselPeriod / 10) + " s" : std::string("undefined")) << std::endl;
+              << (carouselPeriod ? std::to_string(carouselPeriod) + " s" : std::string("undefined")) << std::endl;
     return true;
 }
 
@@ -270,24 +316,20 @@ void MOTDirectoryDecoder::deliverIfComplete(uint16_t transportId)
         object.contentName = header.contentName;
         object.parameters = header.parameters;
         delivered.insert(transportId);
+        failed.erase(transportId);
         callback(object);
+        reportCarouselState();
     }
     else {
-        std::clog << "MOT directory: body size mismatch of " << header.contentName << std::endl;
+        // The body is received again with the next carousel cycle. But a carousel may keep sending such objects
+        // (eg a directory which does not match the bodies): they count as failed for the carousel state
+        std::clog << "MOT directory: body size mismatch of " << header.contentName << " (TransportId " << transportId
+                  << "): " << body->second.GetSize() << " bytes received, " << header.bodySize << " in the directory" << std::endl;
+        if (failed.insert(transportId).second) {
+            reportCarouselState();
+        }
     }
     bufferedBytes -= body->second.GetSize();
     bodies.erase(body);
 }
 
-void MOTDirectoryDecoder::dropBodiesNotInDirectory()
-{
-    for (auto it = bodies.begin(); it != bodies.end();) {
-        if (headers.count(it->first)) {
-            ++it;
-        }
-        else {
-            bufferedBytes -= it->second.GetSize();
-            it = bodies.erase(it);
-        }
-    }
-}

@@ -43,6 +43,10 @@ class ServiceEventPass():
                           content_name: str, transport_id: int, parameters: dict[int, bytes]) -> None:
     pass
 
+  async def on_mot_carousel(self, directory: int, objects: int, received: int, failed: int, missing: list[str],
+                            carousel_period: int) -> None:
+    pass
+
   async def on_spi_service_information(self, info: dict) -> None:
     pass
 

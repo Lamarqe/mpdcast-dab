@@ -131,6 +131,8 @@ Parameter | Description | Default Value
 --mpd-host MPD_HOST | Host / IP of the MPD server (its config file must be available locally via --conf) | localhost
 --disable-dabserver | Disable DAB server functionality | False
 --disable-mpdcast | Disable MPD Cast functionality | False
+--epg-time EPG_TIME | Daily time of the DAB EPG reception (HH:MM, local time) | 03:00
+--disable-epg | Disable the reception of the DAB EPG | False
 --verbose | Enable verbose output | False
 
 Supported Hardware

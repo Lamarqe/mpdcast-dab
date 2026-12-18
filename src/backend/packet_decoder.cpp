@@ -59,7 +59,8 @@ PacketDecoder::PacketDecoder(ProgrammeHandlerInterface& handler, int16_t bitRate
     }
     if (dscty == DSCTY_MOT) {
         motDecoder = std::make_unique<MOTDirectoryDecoder>(
-                [&handler](const mot_object_t& object) { handler.onMOTObject(object); });
+                [&handler](const mot_object_t& object) { handler.onMOTObject(object); },
+                [&handler](const mot_carousel_state_t& state) { handler.onMOTCarouselState(state); });
     }
 }
 

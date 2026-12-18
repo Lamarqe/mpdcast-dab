@@ -25,6 +25,7 @@
 
 #include "backend/radio-receiver.h"
 #include "backend/spi_decoder.h"
+#include "backend/mot_directory.h"
 #include "input/input_factory.h"
 #include "various/channels.h"
 #ifdef HAVE_TS_ENCODER
@@ -392,6 +393,16 @@ public:
     py::gil_scoped_acquire acquire;
     py::bytes data((const char*)mot_file.data.data(), mot_file.data.size());
     RUN_IN_ASYNC(ServiceEventHandler, "on_mot", data, mime_type, mot_file.content_name);
+  }
+
+  virtual void onMOTCarouselState(const mot_carousel_state_t& state) override
+  {
+    py::gil_scoped_acquire acquire;
+    py::list missing;
+    for (const auto& name : state.missing)
+      missing.append(name);
+    RUN_IN_ASYNC(ServiceEventHandler, "on_mot_carousel", state.directoryTransportId, state.objects, state.received,
+                 state.failed, missing, state.carouselPeriod);
   }
 
   virtual void onMOTObject(const mot_object_t& object) override
@@ -876,6 +887,24 @@ PYBIND11_MODULE(welle_io, m)
      .def_property_readonly("lock", &DabDevice::getLock);
 
   m.def("all_channel_names", &all_channel_names);
+  // feeds MSC data groups into an MOT directory decoder. Returns its events:
+  // ("object", TransportId, ContentName, data) and ("state", objects, received, failed). For tests
+  m.def("_test_mot_carousel", [](const std::vector<py::bytes>& dataGroups) {
+          py::list events;
+          MOTDirectoryDecoder decoder(
+            [&events](const mot_object_t& object) {
+              events.append(py::make_tuple("object", object.transportId, object.contentName,
+                                           py::bytes((const char*)object.data.data(), object.data.size())));
+            },
+            [&events](const mot_carousel_state_t& state) {
+              events.append(py::make_tuple("state", state.objects, state.received, state.failed));
+            });
+          for (const auto& dataGroup : dataGroups) {
+            const std::string d(dataGroup);
+            decoder.handleDataGroup(std::vector<uint8_t>(d.begin(), d.end()));
+          }
+          return events;
+        });
   // decodes a SPI object (MOT ContentSubType 0: service information, 1: programme information). For tests
   m.def("decode_spi", [](const py::bytes& data, int contentSubType, const py::bytes& scopeId) {
           const std::string d(data), s(scopeId);

@@ -12,6 +12,7 @@
     --player: 380px;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: #fff; font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); }
 
   /* page: fixed header (scanner), below the scrolling station list and the fixed player */
@@ -84,12 +85,77 @@
   .actions { margin-top: 8px; text-align: right; }
   #idle { color: var(--muted); font-size: 13.5px; }
 
+  /* view switch */
+  .tabs { display: inline-flex; margin-left: 16px; vertical-align: 4px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .tabs button { font: inherit; font-size: 13px; font-weight: 600; border: 0; background: #fff; color: var(--muted); padding: 3px 12px; cursor: pointer; }
+  .tabs button.active { background: var(--cc); color: #fff; }
+
+  /* EPG: toolbar, timeline with sticky station column and time header, programme details */
+  #epg { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 8px 4px 12px 0; }
+  .epgbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 8px; }
+  .days { display: flex; flex-wrap: wrap; gap: 4px; }
+  .days .btn.active { background: var(--cc-soft); border-color: var(--cc); color: var(--cc); }
+  .check { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  #epgStatus { font-size: 12.5px; color: var(--muted); }
+  /* result of a manual EPG update */
+  #epgNotice { flex: none; display: flex; align-items: flex-start; gap: 10px; margin-bottom: 8px; padding: 8px 10px;
+               border-radius: 6px; font-size: 13px; line-height: 1.4; background: #fff8e1; border: 1px solid #f0d58c; }
+  #epgNotice.ok { background: var(--ok-soft); border-color: #b7e1c3; }
+  #epgNoticeText { flex: 1; }
+  #epgScroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 6px; -webkit-overflow-scrolling: touch; }
+  .tl { position: relative; --col: 170px; }
+  .tl-head, .tl-row { display: flex; }
+  .tl-head { position: sticky; top: 0; z-index: 3; background: #fff; border-bottom: 1px solid var(--line); height: 26px; }
+  .tl-corner { position: sticky; left: 0; z-index: 4; flex: none; width: var(--col); background: #fff; border-right: 1px solid var(--line); }
+  .tl-hours { position: relative; flex: none; }
+  .tl-hours span { position: absolute; top: 0; height: 26px; line-height: 26px; padding-left: 4px; font-size: 11.5px; color: var(--muted);
+                   border-left: 1px solid var(--line); white-space: nowrap; }
+  .tl-row { border-bottom: 1px solid var(--line); height: 48px; }
+  .tl-station { position: sticky; left: 0; z-index: 2; flex: none; width: var(--col); display: flex; align-items: center; gap: 8px;
+                padding: 0 8px; border: 0; border-right: 1px solid var(--line); background: #fff; font: inherit; text-align: left;
+                color: var(--ink); cursor: pointer; }
+  .tl-station:hover { background: var(--cc-soft); }
+  .tl-row.playing .tl-station { background: var(--cc-soft); box-shadow: inset 4px 0 0 var(--cc); }
+  .tl-station .logo { flex: none; width: 32px; height: 32px; border-radius: 4px; background: var(--bg); display: flex;
+                      align-items: center; justify-content: center; overflow: hidden; }
+  .tl-station .logo img { max-width: 100%; max-height: 100%; }
+  .tl-station .logo i { font-style: normal; font-size: 10px; font-weight: 700; color: var(--muted); }
+  .tl-station .name { min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-track { position: relative; flex: none; background: repeating-linear-gradient(90deg, transparent 0, transparent calc(var(--hour) - 1px),
+              #eef1f5 calc(var(--hour) - 1px), #eef1f5 var(--hour)); }
+  /* overflow: clip (not hidden): the block must not become a scroll container, so that its text can stick */
+  .tl-prog { position: absolute; top: 3px; bottom: 3px; overflow: clip; border: 1px solid #c9d6e6; border-radius: 4px; background: #f7f9fc;
+             padding: 3px 6px; font: inherit; text-align: left; color: var(--ink); cursor: pointer; }
+  /* the text of a programme which started left of the visible area stays visible next to the station column */
+  .tl-prog .txt { position: sticky; left: calc(var(--col) + 6px); display: inline-block; max-width: 100%; vertical-align: top; }
+  .tl-prog:hover { box-shadow: 0 0 0 1px var(--cc); z-index: 1; }
+  .tl-prog.past { color: var(--muted); background: #fff; }
+  .tl-prog.now { background: var(--cc-soft); border-color: var(--cc); }
+  .tl-prog b, .tl-prog small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-prog b { font-size: 12.5px; }
+  .tl-prog small { font-size: 11px; color: var(--muted); }
+  .tl-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--bad); z-index: 1; pointer-events: none; }
+  .tl-none { padding: 0 10px; line-height: 48px; font-size: 12px; color: var(--muted); }
+  #epgDetail { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10; width: min(560px, calc(100% - 24px));
+               max-height: 60vh; overflow-y: auto; background: #fff; border: 1px solid var(--line); border-radius: 10px;
+               box-shadow: 0 8px 28px rgba(0, 0, 0, .18); padding: 14px 16px; }
+  #epgDetail h2 { margin: 0 0 4px; font-size: 17px; }
+  #epgDetail .meta { font-size: 12.5px; color: var(--muted); }
+  #epgDetail p { margin: 10px 0 0; font-size: 13.5px; line-height: 1.4; white-space: pre-line; }
+
   @media (max-width: 800px) {
     header { padding: 10px 12px; }
     .kpis { display: none; }
+    .tabs { margin-left: 10px; }
     #content { flex-direction: column-reverse; gap: 0; padding: 0 12px; }
     #player { width: auto; padding: 10px 0; border-bottom: 1px solid var(--line); }
     #slide { aspect-ratio: auto; height: 120px; }
+    /* timeline: station column with the logo only */
+    .tl { --col: 56px; }
+    .tl-station .name { display: none; }
+    .days { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+    .days .btn { flex: none; }
+    #epgDetail { bottom: 0; width: 100%; border-radius: 12px 12px 0 0; }
   }
 </style>
 </head>
@@ -98,7 +164,7 @@
 <header>
   <div class="top">
     <div>
-      <h1>MpdCast <span>DAB</span></h1>
+      <h1>MpdCast <span>DAB</span><nav class="tabs" id="tabs" hidden><button type="button" class="active" data-view="list">Stations</button><button type="button" data-view="epg">EPG</button></nav></h1>
       <div class="sub" id="scanner_status">&nbsp;</div>
     </div>
     <div class="kpis">
@@ -128,6 +194,19 @@
     <div class="empty" id="noStations">No stations found yet. Start a scan.</div>
   </main>
 
+  <main id="epg" hidden>
+    <div class="epgbar">
+      <div class="days" id="epgDays"></div>
+      <button type="button" class="btn" id="epgNow">Now</button>
+      <label class="check"><input type="checkbox" id="epgAll">All stations</label>
+      <span class="spacer"></span>
+      <span id="epgStatus"></span>
+      <button type="button" class="btn" id="epgGrab" title="Receive the EPG of all ensembles now (when the tuner is free)">Update EPG</button>
+    </div>
+    <div id="epgNotice" hidden><div id="epgNoticeText"></div><button type="button" class="btn" id="epgNoticeClose">OK</button></div>
+    <div id="epgScroll"><div class="tl" id="epgGrid"></div></div>
+  </main>
+
   <aside id="player">
     <div class="card">
       <div class="ph">Now playing</div>
@@ -142,6 +221,16 @@
       </div>
     </div>
   </aside>
+</div>
+
+<div id="epgDetail" hidden>
+  <h2 id="epgDetailTitle"></h2>
+  <div class="meta" id="epgDetailMeta"></div>
+  <p id="epgDetailText"></p>
+  <div class="actions">
+    <button type="button" class="btn primary" id="epgDetailPlay">Play station</button>
+    <button type="button" class="btn" id="epgDetailClose">Close</button>
+  </div>
 </div>
 
 <script>
@@ -325,6 +414,7 @@ var stations = {
       // the device can not play while scanning
       entry.disabled = !!scanActive;
     });
+    epg.markPlaying();
   }
 };
 
@@ -495,8 +585,429 @@ var player = {
   });
 })();
 
+// --- EPG: timeline of the programmes of one day, received over the air ---
+
+function programmeTitle(programme) {
+  // the medium name is limited to 16 characters, the long name holds the full title
+  return programme.long_name || programme.medium_name || programme.short_name || "";
+}
+
+function clock(seconds) {
+  return new Date(seconds * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+}
+
+// local midnight of today plus offset days, in seconds since 1970
+function dayStart(offset) {
+  var date = new Date();
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + offset);
+  return date.getTime() / 1000;
+}
+
+function dayName(offset) {
+  if (offset === 0) return "Today";
+  if (offset === 1) return "Tomorrow";
+  return new Date(dayStart(offset) * 1000).toLocaleDateString([], {weekday: "short", day: "numeric", month: "numeric"});
+}
+
+var epg = {
+  DAYS: 8,
+  view: "list",
+  day: 0,
+  data: null,
+  showAll: false,
+  detailStation: null,
+
+  init: async function () {
+    var resp;
+    try {
+      resp = await fetch("epg/status", {cache: "no-store"});
+    } catch (e) {
+      return;
+    }
+    // 404: EPG disabled
+    if (!resp.ok) {
+      return;
+    }
+    var self = this;
+    document.getElementById("tabs").hidden = false;
+    // the view is part of the URL (#epg), so that it can be opened directly and the history works
+    document.querySelectorAll("#tabs button").forEach(function (button) {
+      button.onclick = function () { location.hash = button.dataset.view === "epg" ? "epg" : "stations"; };
+    });
+    window.addEventListener("hashchange", function () { self.showView(self.viewOfUrl()); });
+    document.getElementById("epgNow").onclick = function () { self.selectDay(0); };
+    document.getElementById("epgAll").onchange = function (event) { self.showAll = event.target.checked; self.render(); };
+    document.getElementById("epgGrab").onclick = function () { self.grab(); };
+    document.getElementById("epgNoticeClose").onclick = function () { document.getElementById("epgNotice").hidden = true; };
+    document.getElementById("epgDetailClose").onclick = function () { self.hideDetail(); };
+    document.getElementById("epgDetailPlay").onclick = function () { player.play(self.detailStation); self.hideDetail(); };
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape") self.hideDetail(); });
+    window.addEventListener("resize", function () { if (self.view === "epg") self.render(); });
+    this.renderDays();
+    this.renderStatus(await resp.json());
+    if (this.viewOfUrl() === "epg") {
+      this.showView("epg");
+    }
+    // now line and status every minute, programmes every 5 minutes (a grab may have updated them)
+    setInterval(function () { if (self.view === "epg") self.render(); }, 60000);
+    // the status more often while a grab runs (progress)
+    setInterval(function () { if (self.view === "epg") self.updateStatus(); }, 10000);
+    setInterval(function () { if (self.view === "epg") self.load(false); }, 5 * 60000);
+  },
+
+  viewOfUrl: function () {
+    return location.hash === "#epg" ? "epg" : "list";
+  },
+
+  showView: function (view) {
+    if (view === this.view) {
+      return;
+    }
+    this.view = view;
+    document.getElementById("list").hidden = view !== "list";
+    document.getElementById("epg").hidden = view !== "epg";
+    document.querySelectorAll("#tabs button").forEach(function (button) {
+      button.classList.toggle("active", button.dataset.view === view);
+    });
+    if (view === "epg") {
+      this.load(true);
+      this.updateStatus();
+    } else {
+      this.hideDetail();
+    }
+  },
+
+  renderDays: function () {
+    var self = this;
+    var holder = document.getElementById("epgDays");
+    holder.textContent = "";
+    for (var offset = 0; offset < this.DAYS; offset++) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn" + (offset === this.day ? " active" : "");
+      button.textContent = dayName(offset);
+      button.onclick = (function (day) { return function () { self.selectDay(day); }; })(offset);
+      holder.appendChild(button);
+    }
+  },
+
+  selectDay: function (day) {
+    this.day = day;
+    this.renderDays();
+    this.load(true);
+  },
+
+  load: async function (scroll) {
+    var from = dayStart(this.day);
+    var to = dayStart(this.day + 1);
+    try {
+      var resp = await fetch("epg?from=" + from + "&to=" + to, {cache: "no-store"});
+      if (!resp.ok) {
+        return;
+      }
+      this.data = await resp.json();
+    } catch (e) {
+      return;
+    }
+    this.render();
+    if (scroll) {
+      this.scrollToTime(this.day === 0 ? Date.now() / 1000 - 3600 : from + 6 * 3600);
+    }
+  },
+
+  hourWidth: function () {
+    return window.innerWidth <= 800 ? 160 : 240;
+  },
+
+  columnWidth: function () {
+    return parseInt(getComputedStyle(document.getElementById("epgGrid")).getPropertyValue("--col"), 10) || 0;
+  },
+
+  scrollToTime: function (seconds) {
+    var scroller = document.getElementById("epgScroll");
+    scroller.scrollLeft = Math.max(0, (seconds - this.data.from) / 3600 * this.hourWidth());
+  },
+
+  render: function () {
+    if (!this.data) {
+      return;
+    }
+    var self = this;
+    var grid = document.getElementById("epgGrid");
+    var from = this.data.from, to = this.data.to;
+    var hour = this.hourWidth();
+    var x = function (seconds) { return (seconds - from) / 3600 * hour; };
+    var dayWidth = x(to);
+    var now = Date.now() / 1000;
+    grid.textContent = "";
+    grid.style.setProperty("--hour", hour + "px");
+
+    // time header
+    var head = document.createElement("div");
+    head.className = "tl-head";
+    var corner = document.createElement("div");
+    corner.className = "tl-corner";
+    head.appendChild(corner);
+    var hours = document.createElement("div");
+    hours.className = "tl-hours";
+    hours.style.width = dayWidth + "px";
+    for (var time = from; time < to; time += 3600) {
+      var label = document.createElement("span");
+      label.style.left = x(time) + "px";
+      label.textContent = clock(time);
+      hours.appendChild(label);
+    }
+    head.appendChild(hours);
+    grid.appendChild(head);
+
+    // one row per station: stations without programmes only on request
+    var list = this.data.stations.filter(function (station) { return self.showAll || station.programmes.length; });
+    list.sort(function (a, b) { return a.name.localeCompare(b.name, undefined, {sensitivity: "base", numeric: true}); });
+    list.forEach(function (station) {
+      grid.appendChild(self.createRow(station, x, dayWidth, now));
+    });
+    if (!list.length) {
+      var none = document.createElement("div");
+      none.className = "tl-none";
+      none.textContent = "No programme information for this day. The EPG is received over the air (nightly, or while a station plays).";
+      grid.appendChild(none);
+    }
+
+    grid.style.width = (this.columnWidth() + dayWidth) + "px";
+    if (now >= from && now < to) {
+      var line = document.createElement("div");
+      line.className = "tl-now";
+      line.style.left = (this.columnWidth() + x(now)) + "px";
+      grid.appendChild(line);
+    }
+    this.markPlaying();
+  },
+
+  createRow: function (station, x, dayWidth, now) {
+    var self = this;
+    var row = document.createElement("div");
+    row.className = "tl-row";
+    row.dataset.channel = station.channel;
+    row.dataset.name = station.name;
+
+    var head = document.createElement("button");
+    head.type = "button";
+    head.className = "tl-station";
+    head.title = "Play " + station.name;
+    head.onclick = function () { player.play(station); };
+    var logo = document.createElement("span");
+    logo.className = "logo";
+    if (station.logo) {
+      var img = document.createElement("img");
+      img.src = logoUrl(station) + "?size=32";
+      img.alt = "";
+      logo.appendChild(img);
+    } else {
+      var text = document.createElement("i");
+      text.textContent = initials(station.name);
+      logo.appendChild(text);
+    }
+    head.appendChild(logo);
+    var name = document.createElement("span");
+    name.className = "name";
+    name.textContent = station.name;
+    head.appendChild(name);
+    row.appendChild(head);
+
+    var track = document.createElement("div");
+    track.className = "tl-track";
+    track.style.width = dayWidth + "px";
+    station.programmes.forEach(function (programme) {
+      var end = programme.start + programme.duration;
+      // programmes of the day boundaries are cut
+      var left = Math.max(x(programme.start), 0);
+      var right = Math.min(x(end), dayWidth);
+      if (right <= left) {
+        return;
+      }
+      var block = document.createElement("button");
+      block.type = "button";
+      block.className = "tl-prog" + (end <= now ? " past" : programme.start <= now ? " now" : "");
+      block.style.left = left + "px";
+      block.style.width = Math.max(right - left - 2, 2) + "px";
+      var timeText = clock(programme.start) + " – " + clock(end);
+      block.title = timeText + "  " + programmeTitle(programme);
+      var text = document.createElement("span");
+      text.className = "txt";
+      var title = document.createElement("b");
+      title.textContent = programmeTitle(programme);
+      var time = document.createElement("small");
+      time.textContent = timeText;
+      text.appendChild(title);
+      text.appendChild(time);
+      block.appendChild(text);
+      block.onclick = function () { self.showDetail(station, programme); };
+      track.appendChild(block);
+    });
+    row.appendChild(track);
+    return row;
+  },
+
+  markPlaying: function () {
+    document.querySelectorAll("#epgGrid .tl-row").forEach(function (row) {
+      row.classList.toggle("playing", player.current !== null &&
+                                      row.dataset.channel === player.current.channel &&
+                                      row.dataset.name === player.current.name);
+    });
+  },
+
+  showDetail: function (station, programme) {
+    this.detailStation = station;
+    var end = programme.start + programme.duration;
+    document.getElementById("epgDetailTitle").textContent = programmeTitle(programme);
+    var date = new Date(programme.start * 1000).toLocaleDateString([], {weekday: "short", day: "numeric", month: "numeric"});
+    document.getElementById("epgDetailMeta").textContent =
+      station.name + " · " + date + " · " + clock(programme.start) + " – " + clock(end) +
+      " (" + Math.round(programme.duration / 60) + " min)";
+    document.getElementById("epgDetailText").textContent = programme.long_description || programme.short_description || "";
+    document.getElementById("epgDetailPlay").textContent = "Play " + station.name;
+    document.getElementById("epgDetail").hidden = false;
+  },
+
+  hideDetail: function () {
+    document.getElementById("epgDetail").hidden = true;
+  },
+
+  updateStatus: async function () {
+    try {
+      var resp = await fetch("epg/status", {cache: "no-store"});
+      if (resp.ok) {
+        this.renderStatus(await resp.json());
+      }
+    } catch (e) {
+      // next update will retry
+    }
+  },
+
+  renderStatus: function (state) {
+    var parts = [];
+    if (state.grabbing) {
+      var progress = state.progress && state.progress.objects
+                     ? " (" + state.progress.received + "/" + state.progress.objects +
+                       (state.progress.failed ? ", " + state.progress.failed + " invalid" : "") + ")" : "";
+      parts.push("Receiving the EPG of channel " + state.grabbing + progress + "…");
+    } else {
+      var times = Object.values(state.complete).filter(Boolean);
+      parts.push(times.length ? "EPG updated " + new Date(Math.max.apply(null, times) * 1000)
+                                  .toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"})
+                              : "No complete EPG received yet");
+      if (state.pending.length && state.continue_at) {
+        parts.push("continues at " + clock(state.continue_at));
+      }
+    }
+    if (state.next_grab) {
+      parts.push("next update " + clock(state.next_grab));
+    }
+    var status = document.getElementById("epgStatus");
+    status.textContent = parts.join(" · ");
+    status.title = Object.keys(state.complete).map(function (channel) {
+      var time = state.complete[channel];
+      return channel + ": " + (time ? new Date(time * 1000).toLocaleString() : "not received yet");
+    }).join("\n");
+    document.getElementById("epgGrab").disabled = !!state.grabbing;
+    this.followManualGrab(state);
+  },
+
+  // After "Update EPG": report the result once the grab ended, with the reason if it is incomplete
+  followManualGrab: function (state) {
+    if (!this.awaitingResult) {
+      return;
+    }
+    if (state.grabbing) {
+      this.grabStarted = true;
+      return;
+    }
+    if (state.pending.length) {
+      if (this.grabStarted && state.continue_at && state.continue_at * 1000 > Date.now()) {
+        this.showNotice(["The EPG update was interrupted by the playback of a station. " +
+                         "It continues at " + clock(state.continue_at) + ", when the tuner is free."], false);
+      }
+      return;
+    }
+    this.awaitingResult = false;
+    var self = this;
+    var lines = [];
+    var allComplete = true;
+    Object.keys(state.results).forEach(function (channel) {
+      var result = state.results[channel];
+      if (result.result !== "complete") {
+        allComplete = false;
+      }
+      lines.push(self.channelName(channel) + ": " + self.resultText(result));
+    });
+    lines.unshift(allComplete ? "EPG update finished." : "EPG update finished with incomplete results.");
+    if (!allComplete) {
+      lines.push("The EPG received earlier is kept; the next update completes it.");
+    }
+    this.showNotice(lines, allComplete);
+    this.load(false);
+  },
+
+  resultText: function (result) {
+    switch (result.result) {
+      case "complete":
+        return "complete (" + result.objects + " objects).";
+      case "invalid":
+        return "complete, but " + result.failed + " of " + result.objects + " objects were invalid: " +
+               "the broadcaster sends data which does not match its own directory.";
+      case "timeout":
+        var limit = result.time_limit >= 60 ? Math.round(result.time_limit / 60) + " minutes" : result.time_limit + " seconds";
+        return "incomplete, " + result.received + " of " + result.objects + " objects received within the time limit of " +
+               limit + ". " +
+               (result.version_changed
+                ? "The broadcaster changed its EPG data during the reception, so the new version could not be received completely."
+                : "The broadcaster did not send all objects within this time.");
+      case "no_directory":
+        return "no EPG data received (is the reception too weak?).";
+      case "no_service":
+        return "no EPG service found in the ensemble. A new channel scan may be needed.";
+    }
+    return result.result;
+  },
+
+  // "5C (DR Deutschland)"
+  channelName: function (channel) {
+    var station = this.data && this.data.stations.find(function (station) { return station.channel === channel; });
+    return channel + (station && station.ensemble ? " (" + station.ensemble + ")" : "");
+  },
+
+  showNotice: function (lines, ok) {
+    var notice = document.getElementById("epgNotice");
+    var text = document.getElementById("epgNoticeText");
+    text.textContent = "";
+    lines.forEach(function (line) {
+      var row = document.createElement("div");
+      row.textContent = line;
+      text.appendChild(row);
+    });
+    notice.classList.toggle("ok", ok);
+    notice.hidden = false;
+  },
+
+  grab: async function () {
+    this.awaitingResult = true;
+    this.grabStarted = false;
+    document.getElementById("epgNotice").hidden = true;
+    try {
+      var resp = await fetch("epg/grab", {method: "POST"});
+      if (resp.ok) {
+        this.renderStatus(await resp.json());
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+};
+
 updateScannerDetails();
 setInterval(updateScannerDetails, 1000);
+epg.init();
 
 </script>
 
