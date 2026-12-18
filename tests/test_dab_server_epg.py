@@ -28,7 +28,10 @@ class FakeScanner:
   def get_stations(self):
     return list(STATIONS)
 
+  find_station_calls = 0
+
   def find_station(self, channel, name):
+    FakeScanner.find_station_calls += 1
     return next((station for station in STATIONS if station['channel'] == channel and station['name'] == name), None)
 
 
@@ -168,3 +171,11 @@ async def test_stations_report_epg_logos(client, server):
   stations = await (await client.get('/get_stations')).json()
   assert [station['logo'] for station in stations] == [True, True, False, True]
   assert (await client.get('/logo/5D/ROCK ANTENNE')).status == 404
+
+
+async def test_station_list_does_not_look_up_each_station(client):
+  # the station list is polled every second while scanning: the SId of each station is known already
+  FakeScanner.find_station_calls = 0
+  await (await client.get('/get_stations')).json()
+  await (await client.get('/epg')).json()
+  assert FakeScanner.find_station_calls == 0

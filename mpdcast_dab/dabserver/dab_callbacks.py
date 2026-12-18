@@ -43,9 +43,15 @@ class ServiceEventPass():
                           content_name: str, transport_id: int, parameters: dict[int, bytes]) -> None:
     pass
 
-  async def on_mot_carousel(self, directory: int, objects: int, received: int, failed: int, missing: list[str],
-                            carousel_period: int) -> None:
-    pass
+  async def on_epg_reception(self, directory: int, objects: int, received: int, failed: int, missing: list[str],
+                             carousel_period: int) -> None:
+    """
+    Reception state of an EPG service: its files (service and programme information, logos) are broadcast
+    repeatedly as an MOT data carousel, listed by a directory. Called for a new directory and each received file.
+    directory: id (TransportId) of the directory, it changes with a new version of the EPG data.
+    objects: files of the directory, of these received and failed (invalid: not matching the directory).
+    missing: names of the files not received yet (empty if more than 50). carousel_period: seconds per cycle.
+    """
 
   async def on_spi_service_information(self, info: dict) -> None:
     pass

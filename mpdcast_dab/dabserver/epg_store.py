@@ -22,6 +22,7 @@ import pathlib
 import re
 import time
 import typing
+import zlib
 
 logger = logging.getLogger(__name__)
 
@@ -58,17 +59,25 @@ class EpgStore():
     self.programmes: dict[int, list[Programme]] = {}
     # channel -> time of the last complete reception of its SPI data carousel
     self.complete: dict[str, float] = {}
-    # images of the current carousels by ContentName: (ContentSubType, data)
-    self._images: dict[str, tuple[int, bytes]] = {}
+    # images of the carousels by channel and ContentName: (ContentSubType, data). The logos a service information
+    # refers to are in the same carousel; the ContentNames of different carousels may be the same
+    self._images: dict[tuple[str, str], tuple[int, bytes]] = {}
+    # checksums of the logo files written or compared already: a known logo is not read again (SD card)
+    self._logo_checksums: dict[pathlib.Path, int] = {}
+    # logo files by SId, read again only if the logo directory changed (its modification time)
+    self._logo_index: dict[int, list[pathlib.Path]] = {}
+    self._logo_index_time: int | None = None
     self._dirty = False
     self._last_save = 0.0
     self._load()
 
   # --- received data ---
 
-  def add_service_information(self, info: dict[str, typing.Any]) -> None:
+  def add_service_information(self, channel: str, info: dict[str, typing.Any]) -> None:
+    """Service information received in the SPI carousel of the channel"""
     for service in info['services']:
-      entry = {'short_name': service['short_name'].strip(),
+      entry = {'channel': channel,
+               'short_name': service['short_name'].strip(),
                'medium_name': service['medium_name'].strip(),
                'long_name': service['long_name'].strip(),
                'logos': [{'content_name': media['url'], 'width': media['width'], 'height': media['height']}
@@ -91,14 +100,18 @@ class EpgStore():
     self.programmes[sid] = sorted(kept + new, key=lambda programme: programme['start'])
     self._dirty = True
 
-  def add_object(self, content_name: str, content_type: int, content_sub_type: int, data: bytes) -> None:
-    """MOT object of the SPI carousel which is no SPI object, eg a logo."""
+  def add_object(self, channel: str, content_name: str, content_type: int, content_sub_type: int,
+                 data: bytes) -> None:
+    """MOT object of the SPI carousel of the channel which is no SPI object, eg a logo."""
     if content_type != CONTENT_TYPE_IMAGE or content_sub_type not in IMAGE_EXTENSIONS:
       return
-    self._images[content_name] = (content_sub_type, data)
+    # a new version replaces the former one (and becomes the newest entry for the memory limit)
+    self._images.pop((channel, content_name), None)
+    self._images[(channel, content_name)] = (content_sub_type, data)
     while sum(len(image) for _, image in self._images.values()) > self.MAX_IMAGE_BYTES:
       del self._images[next(iter(self._images))]
-    self._save_referenced_logos()
+    # only the logos of this object (the service information saves all referenced ones)
+    self._save_referenced_logos((channel, content_name))
 
   def mark_complete(self, channel: str) -> None:
     self.complete[channel] = self._now()
@@ -131,14 +144,34 @@ class EpgStore():
     return self.complete.get(channel)
 
   def logo_files(self, sid: int) -> list[pathlib.Path]:
-    return sorted(self._logo_dir.glob(f'{sid:x}_*'))
+    """The logo files of the service (asked for each station of the web UI's station list)"""
+    try:
+      modified: int | None = self._logo_dir.stat().st_mtime_ns
+    except OSError:
+      modified = None
+    if modified != self._logo_index_time:
+      self._logo_index = {}
+      for path in sorted(self._logo_dir.iterdir()) if modified is not None else []:
+        prefix = path.name.split('_', 1)[0]
+        if path.name.endswith('.tmp') or not re.fullmatch('[0-9a-f]+', prefix):
+          continue
+        self._logo_index.setdefault(int(prefix, 16), []).append(path)
+      self._logo_index_time = modified
+    return list(self._logo_index.get(sid, []))
 
   # --- logos ---
 
-  def _save_referenced_logos(self) -> None:
+  def _save_referenced_logos(self, image_key: tuple[str, str] | None = None) -> None:
+    """
+    The logos of the received images which the services refer to (only the one of image_key, if given).
+    A service uses the images of the carousel of its service information.
+    """
     for sid, service in self.services.items():
       for logo in service['logos']:
-        image = self._images.get(logo['content_name'])
+        key = (service.get('channel', ''), logo['content_name'])
+        if image_key is not None and key != image_key:
+          continue
+        image = self._images.get(key)
         if image:
           self._save_logo(sid, logo, *image)
 
@@ -147,13 +180,20 @@ class EpgStore():
     if not width or not height:
       width, height = image_size(data)
     path = self._logo_dir / f'{sid:x}_{width}x{height}.{IMAGE_EXTENSIONS[content_sub_type]}'
+    checksum = zlib.crc32(data)
+    if self._logo_checksums.get(path) == checksum:
+      return
     try:
       if path.is_file() and path.read_bytes() == data:
+        self._logo_checksums[path] = checksum
         return
       self._logo_dir.mkdir(parents=True, exist_ok=True)
       temp_file = path.with_name(path.name + '.tmp')
       temp_file.write_bytes(data)
       temp_file.replace(path)
+      self._logo_checksums[path] = checksum
+      # the modification time of the directory may not show the change at once (eg NFS attribute cache)
+      self._logo_index_time = None
       logger.info('Saved station logo %s', path.name)
     except OSError as error:
       logger.warning('Could not save the station logo %s: %s', path, error)

@@ -401,7 +401,7 @@ public:
     py::list missing;
     for (const auto& name : state.missing)
       missing.append(name);
-    RUN_IN_ASYNC(ServiceEventHandler, "on_mot_carousel", state.directoryTransportId, state.objects, state.received,
+    RUN_IN_ASYNC(ServiceEventHandler, "on_epg_reception", state.directoryTransportId, state.objects, state.received,
                  state.failed, missing, state.carouselPeriod);
   }
 

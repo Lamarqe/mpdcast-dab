@@ -77,47 +77,47 @@ def test_schedule_without_service_is_ignored(tmp_path):
 
 def test_logo_after_the_service_information(tmp_path):
   store = EpgStore(tmp_path, Clock())
-  store.add_service_information(service_information())
+  store.add_service_information('8C', service_information())
   assert store.services[0xd711]['medium_name'] == 'BAYERN 1 Main'
-  store.add_object('d711.png', 2, 3, PNG_32)
+  store.add_object('8C', 'd711.png', 2, 3, PNG_32)
   assert (tmp_path / 'logos' / 'd711_128x128.png').read_bytes() == PNG_32
   assert store.logo_files(0xd711) == [tmp_path / 'logos' / 'd711_128x128.png']
 
 
 def test_logo_before_the_service_information_and_size_of_the_image(tmp_path):
   store = EpgStore(tmp_path, Clock())
-  store.add_object('d711.png', 2, 3, PNG_32)
+  store.add_object('8C', 'd711.png', 2, 3, PNG_32)
   # unreferenced images are not saved
   assert not (tmp_path / 'logos').exists()
   # without width and height in the service information, the size is taken from the image
-  store.add_service_information(service_information(width=0, height=0))
+  store.add_service_information('8C', service_information(width=0, height=0))
   assert (tmp_path / 'logos' / 'd711_32x32.png').read_bytes() == PNG_32
 
 
 def test_unchanged_logo_is_not_written_again(tmp_path):
   store = EpgStore(tmp_path, Clock())
-  store.add_service_information(service_information())
-  store.add_object('d711.png', 2, 3, PNG_32)
+  store.add_service_information('8C', service_information())
+  store.add_object('8C', 'd711.png', 2, 3, PNG_32)
   logo = tmp_path / 'logos' / 'd711_128x128.png'
   modified = logo.stat().st_mtime_ns
   logo.chmod(0o444)
   # a write attempt would fail (and log a warning) on the read-only file
-  store.add_object('d711.png', 2, 3, PNG_32)
-  store.add_service_information(service_information())
+  store.add_object('8C', 'd711.png', 2, 3, PNG_32)
+  store.add_service_information('8C', service_information())
   assert logo.stat().st_mtime_ns == modified
 
 
 def test_other_objects_are_ignored(tmp_path):
   store = EpgStore(tmp_path, Clock())
-  store.add_service_information(service_information(logo='d711.gif'))
-  store.add_object('d711.gif', 2, 0, b'GIF89a')
+  store.add_service_information('8C', service_information(logo='d711.gif'))
+  store.add_object('8C', 'd711.gif', 2, 0, b'GIF89a')
   assert not (tmp_path / 'logos').exists()
 
 
 def test_save_and_load(tmp_path):
   clock = Clock()
   store = EpgStore(tmp_path, clock)
-  store.add_service_information(service_information())
+  store.add_service_information('8C', service_information())
   store.add_schedule(schedule([programme(NOW, HOUR, 'A')]))
   store.mark_complete('8C')
   store.save(force=True)
@@ -174,9 +174,60 @@ def test_image_memory_limit(tmp_path, monkeypatch):
   monkeypatch.setattr(EpgStore, 'MAX_IMAGE_BYTES', 2 * len(PNG_32))
   store = EpgStore(tmp_path, Clock())
   for index in range(3):
-    store.add_object(f'{index}.png', 2, 3, PNG_32)
+    store.add_object('8C', f'{index}.png', 2, 3, PNG_32)
   # the oldest image was dropped
-  store.add_service_information(service_information(logo='0.png'))
+  store.add_service_information('8C', service_information(logo='0.png'))
   assert not (tmp_path / epg_store.LOGO_DIR).exists()
-  store.add_service_information(service_information(logo='2.png'))
+  store.add_service_information('8C', service_information(logo='2.png'))
   assert store.logo_files(0xd711)
+
+
+def test_logos_are_not_read_again_for_each_object(tmp_path, monkeypatch):
+  # a carousel with the service information first, then many logos (as 5C: about 170)
+  services = [{'bearers': [{'ecc': 0xe0, 'eid': 0x10bc, 'sid': sid, 'scids': 0}],
+               'short_name': '', 'medium_name': f'Service {sid}', 'long_name': '',
+               'multimedia': [{'url': f'{sid:x}.png', 'mime_value': '', 'type': 'logo_unrestricted',
+                               'width': 32, 'height': 32}], 'genres': []}
+              for sid in range(0x1000, 0x1000 + 50)]
+  info = {'version': 0, 'ensemble': None, 'ensemble_names': {}, 'services': services}
+  reads = []
+  read_bytes = epg_store.pathlib.Path.read_bytes
+  store = EpgStore(tmp_path, Clock())
+  monkeypatch.setattr(epg_store.pathlib.Path, 'read_bytes', lambda path: reads.append(path) or read_bytes(path))
+  store.add_service_information('8C', info)
+  for service in services:
+    store.add_object('8C', service['multimedia'][0]['url'], 2, 3, PNG_32 + service['medium_name'].encode())
+  assert len(store.logo_files(0x1000)) == 1
+  # the service information of the next carousel cycle does not read the logos again
+  store.add_service_information('8C', info)
+  assert reads == []
+
+
+def test_logos_of_the_carousel_of_the_service_information(tmp_path):
+  # two carousels use the same ContentName for different images
+  store = EpgStore(tmp_path, Clock())
+  logo_5c = PNG_32 + b' of 5C'
+  store.add_object('5C', 'd711.png', 2, 3, logo_5c)
+  store.add_service_information('8C', service_information())
+  # the image of 5C is not used for the service information of 8C
+  assert not (tmp_path / 'logos').exists()
+  store.add_object('8C', 'd711.png', 2, 3, PNG_32)
+  assert (tmp_path / 'logos' / 'd711_128x128.png').read_bytes() == PNG_32
+  # a further image of 5C does not replace it
+  store.add_object('5C', 'd711.png', 2, 3, logo_5c)
+  store.add_service_information('8C', service_information())
+  assert (tmp_path / 'logos' / 'd711_128x128.png').read_bytes() == PNG_32
+
+
+def test_logo_files_index(tmp_path):
+  store = EpgStore(tmp_path, Clock())
+  assert store.logo_files(0xd711) == []
+  # written by the store
+  store.add_service_information('8C', service_information())
+  store.add_object('8C', 'd711.png', 2, 3, PNG_32)
+  assert store.logo_files(0xd711) == [tmp_path / 'logos' / 'd711_128x128.png']
+  # added from outside (the modification time of the directory changes)
+  (tmp_path / 'logos' / 'd711_32x32.png').write_bytes(PNG_32)
+  (tmp_path / 'logos' / 'd911_32x32.png.tmp').write_bytes(PNG_32)
+  assert store.logo_files(0xd711) == [tmp_path / 'logos' / 'd711_128x128.png', tmp_path / 'logos' / 'd711_32x32.png']
+  assert store.logo_files(0xd911) == []

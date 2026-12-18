@@ -303,8 +303,9 @@ function servicePath(station) {
   return encodeURIComponent(station.channel) + "/" + encodeURIComponent(station.name);
 }
 
-function logoUrl(station) {
-  return "logo/" + servicePath(station);
+// size: displayed size in CSS pixels. The server picks the smallest logo of at least this size in device pixels
+function logoUrl(station, size) {
+  return "logo/" + servicePath(station) + "?size=" + Math.round(size * (window.devicePixelRatio || 1));
 }
 
 function initials(name) {
@@ -382,7 +383,7 @@ var stations = {
     logo.className = "logo";
     if (station.logo) {
       var img = document.createElement("img");
-      img.src = logoUrl(station);
+      img.src = logoUrl(station, 36);
       img.alt = "";
       logo.appendChild(img);
     } else {
@@ -500,7 +501,7 @@ var player = {
     } else if (this.current && this.current.logo) {
       // no slide received yet: show the station logo instead
       var logo = document.createElement("img");
-      logo.src = logoUrl(this.current);
+      logo.src = logoUrl(this.current, 320);
       holder.appendChild(logo);
     } else {
       holder.textContent = "No slideshow";
@@ -800,7 +801,7 @@ var epg = {
     logo.className = "logo";
     if (station.logo) {
       var img = document.createElement("img");
-      img.src = logoUrl(station) + "?size=32";
+      img.src = logoUrl(station, 32);
       img.alt = "";
       logo.appendChild(img);
     } else {

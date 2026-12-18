@@ -53,8 +53,8 @@ class EpgCollector(ServiceEventHandler, ServiceEventPass):
     self.directory_received = asyncio.Event()
     self.complete = asyncio.Event()
 
-  async def on_mot_carousel(self, directory: int, objects: int, received: int, failed: int, missing: list[str],
-                            carousel_period: int) -> None:
+  async def on_epg_reception(self, directory: int, objects: int, received: int, failed: int, missing: list[str],
+                             carousel_period: int) -> None:
     self.objects, self.received, self.failed, self.carousel_period = objects, received, failed, carousel_period
     self.missing = missing
     self.directories.add(directory)
@@ -70,14 +70,14 @@ class EpgCollector(ServiceEventHandler, ServiceEventPass):
       self.complete.set()
 
   async def on_spi_service_information(self, info: dict) -> None:
-    self._store.add_service_information(info)
+    self._store.add_service_information(self.channel, info)
 
   async def on_spi_schedule(self, schedule: dict) -> None:
     self._store.add_schedule(schedule)
 
   async def on_mot_object(self, data: bytes, content_type: int, content_sub_type: int,
                           content_name: str, transport_id: int, parameters: dict[int, bytes]) -> None:
-    self._store.add_object(content_name, content_type, content_sub_type, data)
+    self._store.add_object(self.channel, content_name, content_type, content_sub_type, data)
 
 
 class EpgGrabber(ChannelEventHandler, ChannelEventPass):
@@ -196,33 +196,49 @@ class EpgGrabber(ChannelEventHandler, ChannelEventPass):
   async def _run(self) -> None:
     self._next_schedule = self._next_grab_time(time.time())
     while True:
-      now = time.time()
-      if now >= self._next_schedule:
-        # nightly grab: all ensembles, except those received recently (eg passively)
-        self._pending = [channel for channel in self._spi_services()
-                         if (self._store.complete_since(channel) or 0) < now - self.RECENT]
-        self._not_before = now
-        self._results = {}
-        self._next_schedule = self._next_grab_time(now)
-      if self._pending and now >= self._not_before and not self._device.lock.locked():
-        channel = self._pending[0]
-        self._grab_task = asyncio.get_running_loop().create_task(self._grab(channel))
-        try:
-          if await self._grab_task:
-            self._pending.remove(channel)
-        except asyncio.CancelledError:
-          # preempted: the channel stays pending. Re-raise if the loop itself is cancelled
-          if self._loop_task and self._loop_task.cancelling():
-            raise
-        finally:
-          self._grab_task = None
-        continue
-      self._store.save()
+      try:
+        if await self._run_once():
+          continue
+      except Exception:  # pylint: disable=broad-exception-caught
+        # an unexpected error must not stop all future grabs
+        logger.exception('EPG grab loop failed')
       self._wake_up.clear()
       try:
         await asyncio.wait_for(self._wake_up.wait(), self.CHECK_INTERVAL)
       except TimeoutError:
         pass
+
+  async def _run_once(self) -> bool:
+    """One step of the grab loop. Returns True if a grab ran (the next one may follow at once)"""
+    now = time.time()
+    if now >= self._next_schedule:
+      # nightly grab: all ensembles, except those received recently (eg passively)
+      self._pending = [channel for channel in self._spi_services()
+                       if (self._store.complete_since(channel) or 0) < now - self.RECENT]
+      self._not_before = now
+      self._results = {}
+      self._next_schedule = self._next_grab_time(now)
+    if self._pending and now >= self._not_before and not self._device.lock.locked():
+      channel = self._pending[0]
+      self._grab_task = asyncio.get_running_loop().create_task(self._grab(channel))
+      try:
+        done = await self._grab_task
+      except asyncio.CancelledError:
+        # preempted: the channel stays pending. Re-raise if the loop itself is cancelled
+        if self._loop_task and self._loop_task.cancelling():
+          raise
+        return True
+      except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception('EPG grab of channel %s failed', channel)
+        done = True
+      finally:
+        self._grab_task = None
+      # a grab request may have replaced the pending channels meanwhile
+      if done and channel in self._pending:
+        self._pending.remove(channel)
+      return True
+    self._store.save()
+    return False
 
   async def _grab(self, channel: str) -> bool:
     """Receives the SPI carousel of the channel. Returns False if the device was busy."""

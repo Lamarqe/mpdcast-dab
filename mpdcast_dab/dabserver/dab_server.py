@@ -131,15 +131,18 @@ class DabServer():
     resp = self._scanner().status()
     return web.Response(body = json.dumps(resp), content_type = 'application/json')
 
-  def _logo_file(self, channel: str, service: str, size: int = 0) -> pathlib.Path | None:
+  def _logo_file(self, channel: str, service: str, size: int = 0, sid: int | None = None) -> pathlib.Path | None:
     """
     The logo received with the EPG, otherwise the picon. Of the EPG logos, the smallest square one
     of at least the size (pixels), otherwise (also without size) the largest one.
+    sid: SId of the station, if known (otherwise it is looked up in the station list)
     """
-    station = self._scanner().find_station(channel, service)
-    if station and self._epg_store:
+    if sid is None:
+      station = self._scanner().find_station(channel, service)
+      sid = station['sid'] if station else None
+    if sid is not None and self._epg_store:
       logos = []
-      for path in self._epg_store.logo_files(station['sid']):
+      for path in self._epg_store.logo_files(sid):
         match = re.fullmatch(r'[0-9a-f]+_(\d+)x(\d+)\.\w+', path.name)
         if match:
           width, height = int(match.group(1)), int(match.group(2))
@@ -153,7 +156,7 @@ class DabServer():
     return picon if picon.is_file() else None
 
   async def get_stations(self, request: web.Request) -> web.Response:
-    resp = [{**station, 'logo': self._logo_file(station['channel'], station['name']) is not None}
+    resp = [{**station, 'logo': self._logo_file(station['channel'], station['name'], sid=station['sid']) is not None}
             for station in self._scanner().get_stations()]
     return web.Response(body = json.dumps(resp), content_type = 'application/json')
 
@@ -190,7 +193,8 @@ class DabServer():
         stations[station['sid']]['channels'].append(station['channel'])
         continue
       stations[station['sid']] = {**station, 'channels': [station['channel']],
-                                  'logo': self._logo_file(station['channel'], station['name']) is not None,
+                                  'logo': self._logo_file(station['channel'], station['name'],
+                                                          sid=station['sid']) is not None,
                                   'programmes': store.programmes_between(station['sid'], start, end)}
     return web.json_response({'from': start, 'to': end, 'stations': list(stations.values())})
 

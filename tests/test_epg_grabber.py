@@ -91,21 +91,21 @@ class FakeDevice:
     if self.no_directory:
       return
     if self.carousel_step is None:
-      await handler.on_mot_carousel(self.directory, 2, 0, 0, ['si', 'pi'], 30)
+      await handler.on_epg_reception(self.directory, 2, 0, 0, ['si', 'pi'], 30)
       if self.directory_change:
-        await handler.on_mot_carousel(self.directory + 1, 2, 0, 0, ['si', 'pi'], 30)
+        await handler.on_epg_reception(self.directory + 1, 2, 0, 0, ['si', 'pi'], 30)
       return
     await asyncio.sleep(self.carousel_step)
-    await handler.on_mot_carousel(self.directory, 2, 0, 0, ['si', 'pi'], 30)
+    await handler.on_epg_reception(self.directory, 2, 0, 0, ['si', 'pi'], 30)
     await handler.on_spi_service_information(service_information(sid))
-    await handler.on_mot_carousel(self.directory, 2, 1, 0, ['pi'], 30)
+    await handler.on_epg_reception(self.directory, 2, 1, 0, ['pi'], 30)
     await asyncio.sleep(self.carousel_step)
     if self.invalid_schedule:
       # the schedule object does not match the directory
-      await handler.on_mot_carousel(self.directory, 2, 1, 1, ['pi'], 30)
+      await handler.on_epg_reception(self.directory, 2, 1, 1, ['pi'], 30)
       return
     await handler.on_spi_schedule(schedule(sid))
-    await handler.on_mot_carousel(self.directory, 2, 2, 0, [], 30)
+    await handler.on_epg_reception(self.directory, 2, 2, 0, [], 30)
 
   def unsubscribe_service(self, sid):
     pass
@@ -190,6 +190,45 @@ async def test_grab_request_starts_at_once(tmp_path, monkeypatch):
   await asyncio.sleep(0.05)
   grabber.request_grab()
   await until(lambda: device.tunes == ['8C'], timeout=1)
+  await grabber.stop()
+
+
+async def test_grab_request_during_a_grab(tmp_path):
+  # the request replaces the pending channels while 8C is grabbed: grabbing must go on
+  device = FakeDevice()
+  device.carousel_step = 0.1
+  grabber, store = create_grabber(tmp_path, device)
+  for channel in SPI_SERVICES:
+    store.mark_complete(channel)
+  grabber.start()
+  grabber.request_grab(['8C'])
+  await until(lambda: grabber.state()['grabbing'] == '8C')
+  grabber.request_grab(['5C'])
+  await until(lambda: device.tunes == ['8C', '5C'] and grabber.state()['grabbing'] is None)
+  assert grabber.state()['pending'] == []
+  # the loop still runs: a further request is grabbed
+  grabber.request_grab(['8C'])
+  await until(lambda: device.tunes == ['8C', '5C', '8C'] and grabber.state()['grabbing'] is None)
+  await grabber.stop()
+
+
+async def test_unexpected_error_does_not_stop_grabbing(tmp_path, caplog):
+  device = FakeDevice()
+  grabber, store = create_grabber(tmp_path, device, {'8C': [0xe0d00147]})
+  store.mark_complete('8C')
+  set_channel = device.set_channel
+  def failing_set_channel(channel, handler, is_scan=False):
+    device.set_channel = set_channel
+    raise RuntimeError('tuner failure')
+  device.set_channel = failing_set_channel
+  grabber.start()
+  grabber.request_grab()
+  await until(lambda: 'EPG grab of channel 8C failed' in caplog.text)
+  assert 'tuner failure' in caplog.text
+  assert not device.lock.locked()
+  # the next grab works
+  grabber.request_grab()
+  await until(lambda: device.tunes == ['8C'] and grabber.state()['grabbing'] is None)
   await grabber.stop()
 
 
