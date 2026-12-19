@@ -91,11 +91,17 @@ The streams can be played with VLC (title and picture) and MPD (title).
 
 Installation
 ========
-### Pre-built packages for **Debian** or **Ubuntu** 24.04+ 
-(commands to be executed with root permissions)
-  * `add-apt-repository ppa:lamarqe/ppa`
-  * `apt update`
-  * `apt install mpdcast-dab`
+### Pre-built packages
+For Debian 12 / 13, Raspberry Pi OS 12 / 13 (64-bit) and Ubuntu 24.04 / 26.04, from my [apt repository](https://github.com/Lamarqe/apt):
+
+```
+. /etc/os-release
+sudo curl -fo /etc/apt/sources.list.d/lamarqe.sources https://lamarqe.github.io/apt/$VERSION_CODENAME.sources
+sudo apt update
+sudo apt install mpdcast-dab
+```
+
+On Debian 12 and Raspberry Pi OS 12, MPEG-TS streams with embedded label and pictures are not available, because their FFmpeg version is too old.
 
 Configuration
 =====
